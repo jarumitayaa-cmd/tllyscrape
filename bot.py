@@ -12,8 +12,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_ID = int(os.getenv("API_ID", "0"))      # Required by Pyrogram
 API_HASH = os.getenv("API_HASH")            # Required by Pyrogram
 
-# Hardcoded Admin List
+# Hardcoded Configuration
 ADMIN_IDS = {2126626977, 1856765089}
+LOG_GROUP_ID = -1003846600411
 
 # --- File-Based Persistent Tracking ---
 USERS_FILE = "users.txt"
@@ -181,7 +182,6 @@ async def users_cmd(client, message: Message):
     if not all_users:
         return await message.reply_text("📊 **Total Active Users:** `0` \n\nNo users recorded yet.")
     
-    # Constructing detailed listed text output
     response_text = f"📊 **Bot Users Status Overview**\n"
     response_text += f"━━━━━━━━━━━━━━━━━━━━\n"
     response_text += f"👥 **Total Active:** `{len(all_users)}`\n"
@@ -195,12 +195,29 @@ async def users_cmd(client, message: Message):
     await message.reply_text(response_text)
 
 
-# --- URL Scraping Handler ---
+# --- URL Scraping & Global Log Handler ---
 
 @app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
 async def URL_handler(client, message: Message):
-    save_id(USERS_FILE, message.from_user.id)
+    user = message.from_user
+    save_id(USERS_FILE, user.id)
     text = message.text.strip()
+
+    # 📝 Generate and Send Log to Group asynchronously 
+    username_field = f"@{user.username}" if user.username else "None"
+    log_text = (
+        f"📝 **New User Activity Log**\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 **Name:** {user.first_name} {user.last_name or ''}\n"
+        f"🆔 **User ID:** `{user.id}`\n"
+        f"🌐 **Username:** {username_field}\n"
+        f"💬 **Message Sent:** `{text}`"
+    )
+    
+    try:
+        await client.send_message(chat_id=LOG_GROUP_ID, text=log_text, disable_web_page_preview=True)
+    except Exception as log_err:
+        print(f"Log Error: Make sure bot is an admin in the log group! Details: {log_err}")
 
     # URL Validation
     if not re.match(r"^https?://[^\s]+", text):
