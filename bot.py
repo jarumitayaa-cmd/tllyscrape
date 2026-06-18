@@ -15,6 +15,7 @@ API_HASH = os.getenv("API_HASH")            # Required by Pyrogram
 # Hardcoded Configuration
 ADMIN_IDS = {2126626977, 1856765089}
 LOG_GROUP_ID = -1003846600411
+DELETE_DELAY = 300  # 5 minutes in seconds
 
 # --- File-Based Persistent Tracking ---
 USERS_FILE = "users.txt"
@@ -106,6 +107,21 @@ def scrape_links(url: str):
     return "\n".join(output_lines)
 
 
+# --- Background Auto-Delete Task ---
+async def auto_delete_messages(user_msg: Message, bot_msg: Message):
+    """Waits for specified delay and safely deletes the user input and bot output."""
+    await asyncio.sleep(DELETE_DELAY)
+    try:
+        await user_msg.delete()
+    except Exception:
+        pass  # User might have deleted it manually already
+        
+    try:
+        await bot_msg.delete()
+    except Exception:
+        pass
+
+
 # --- Filters & Middlewares ---
 def is_banned(_, __, message: Message):
     banned_set = load_ids(BANNED_FILE)
@@ -134,6 +150,7 @@ async def help_cmd(client, message: Message):
     await message.reply_text(
         "📖 **Help Menu**\n\n"
         "Just send a valid movie/series link directly into the chat.\n\n"
+        "⚠️ **Note:** To keep the chat clean, generated link results will automatically delete after 5 minutes!\n\n"
         "**Commands:**\n"
         "/start - Start the bot\n"
         "/help - Show this message\n"
@@ -203,7 +220,7 @@ async def URL_handler(client, message: Message):
     save_id(USERS_FILE, user.id)
     text = message.text.strip()
 
-    # 📝 Generate and Send Log to Group asynchronously 
+    # 📝 Generate and Send Log to Group asynchronously
     username_field = f"@{user.username}" if user.username else "None"
     log_text = (
         f"📝 **New User Activity Log**\n"
@@ -217,7 +234,7 @@ async def URL_handler(client, message: Message):
     try:
         await client.send_message(chat_id=LOG_GROUP_ID, text=log_text, disable_web_page_preview=True)
     except Exception as log_err:
-        print(f"Log Error: Make sure bot is an admin in the log group! Details: {log_err}")
+        print(f"Log Error: Make sure bot is admin in logs group! {log_err}")
 
     # URL Validation
     if not re.match(r"^https?://[^\s]+", text):
@@ -228,7 +245,14 @@ async def URL_handler(client, message: Message):
     try:
         # Run blocking scraper inside a thread pool to maintain async capability
         result = await asyncio.to_thread(scrape_links, text)
+        
+        # Append a clean notice to the bottom of the user's results
+        result += f"\n\n⏱️ *This message and your link will automatically delete in 5 minutes.*"
         await status_msg.edit_text(result, disable_web_page_preview=True)
+        
+        # 🚀 Spin up the safe background task to count down and delete messages
+        asyncio.create_task(auto_delete_messages(message, status_msg))
+        
     except Exception as e:
         await status_msg.edit_text(f"⚠️ **An error occurred processing the request:**\n`{str(e)}`")
 
