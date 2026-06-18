@@ -15,9 +15,29 @@ API_HASH = os.getenv("API_HASH")            # Required by Pyrogram
 # Hardcoded Admin List
 ADMIN_IDS = {2126626977, 1856765089}
 
-# --- In-Memory Tracking Sets ---
-USERS = set()
-BANNED = set()
+# --- File-Based Persistent Tracking ---
+USERS_FILE = "users.txt"
+BANNED_FILE = "banned.txt"
+
+def load_ids(file_path):
+    if not os.path.exists(file_path):
+        return set()
+    with open(file_path, "r") as f:
+        return {int(line.strip()) for line in f if line.strip().isdigit()}
+
+def save_id(file_path, user_id):
+    ids = load_ids(file_path)
+    if user_id not in ids:
+        with open(file_path, "a") as f:
+            f.write(f"{user_id}\n")
+
+def remove_id(file_path, user_id):
+    ids = load_ids(file_path)
+    if user_id in ids:
+        ids.remove(user_id)
+        with open(file_path, "w") as f:
+            for uid in ids:
+                f.write(f"{uid}\n")
 
 # Initialize Pyrogram Client
 app = Client("scraper_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -87,7 +107,8 @@ def scrape_links(url: str):
 
 # --- Filters & Middlewares ---
 def is_banned(_, __, message: Message):
-    return message.from_user and message.from_user.id in BANNED
+    banned_set = load_ids(BANNED_FILE)
+    return message.from_user and message.from_user.id in banned_set
 
 def is_admin(_, __, message: Message):
     return message.from_user and message.from_user.id in ADMIN_IDS
@@ -101,7 +122,7 @@ async def banned_user_fallback(client, message: Message):
 
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(client, message: Message):
-    USERS.add(message.from_user.id)
+    save_id(USERS_FILE, message.from_user.id)
     await message.reply_text(
         f"👋 **Hello {message.from_user.first_name}!**\n\n"
         "Send me a supported link (e.g., Tollyflix), and I will extract the direct GDFlix links for you."
@@ -136,7 +157,7 @@ async def ban_cmd(client, message: Message):
         return await message.reply_text("❌ Usage: `/ban user_id`")
     try:
         user_id = int(message.command[1])
-        BANNED.add(user_id)
+        save_id(BANNED_FILE, user_id)
         await message.reply_text(f"✅ User `{user_id}` has been banned.")
     except ValueError:
         await message.reply_text("❌ Invalid User ID.")
@@ -147,21 +168,38 @@ async def unban_cmd(client, message: Message):
         return await message.reply_text("❌ Usage: `/unban user_id`")
     try:
         user_id = int(message.command[1])
-        BANNED.discard(user_id)
+        remove_id(BANNED_FILE, user_id)
         await message.reply_text(f"✅ User `{user_id}` has been unbanned.")
     except ValueError:
         await message.reply_text("❌ Invalid User ID.")
 
 @app.on_message(filters.command("users") & filters.private & filters.create(is_admin))
 async def users_cmd(client, message: Message):
-    await message.reply_text(f"📊 **Total Active Users:** `{len(USERS)}` \n🚫 **Total Banned:** `{len(BANNED)}`")
+    all_users = load_ids(USERS_FILE)
+    all_banned = load_ids(BANNED_FILE)
+    
+    if not all_users:
+        return await message.reply_text("📊 **Total Active Users:** `0` \n\nNo users recorded yet.")
+    
+    # Constructing detailed listed text output
+    response_text = f"📊 **Bot Users Status Overview**\n"
+    response_text += f"━━━━━━━━━━━━━━━━━━━━\n"
+    response_text += f"👥 **Total Active:** `{len(all_users)}`\n"
+    response_text += f"🚫 **Total Banned:** `{len(all_banned)}`\n\n"
+    response_text += f"📋 **Registered User ID List:**\n"
+    
+    for i, user_id in enumerate(all_users, 1):
+        status_tag = " [BANNED]" if user_id in all_banned else ""
+        response_text += f"{i}. `{user_id}`{status_tag}\n"
+        
+    await message.reply_text(response_text)
 
 
 # --- URL Scraping Handler ---
 
 @app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
 async def URL_handler(client, message: Message):
-    USERS.add(message.from_user.id)
+    save_id(USERS_FILE, message.from_user.id)
     text = message.text.strip()
 
     # URL Validation
