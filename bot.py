@@ -1,219 +1,184 @@
 import os
-import sys
+import re
 import asyncio
+import sys
+import cloudscraper
+from bs4 import BeautifulSoup
+from pyrogram import Client, filters
+from pyrogram.types import Message
 
-from dotenv import load_dotenv
-
-from telegram import Update
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    ContextTypes,
-    filters
-)
-
-from scraper import process_url
-
-load_dotenv()
-
+# --- Environment Variables & Configuration ---
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+API_ID = int(os.getenv("API_ID", "0"))      # Required by Pyrogram
+API_HASH = os.getenv("API_HASH")            # Required by Pyrogram
 
+# Hardcoded Admin List
+ADMIN_IDS = {2126626977, 1856765089}
+
+# --- In-Memory Tracking Sets ---
 USERS = set()
 BANNED = set()
 
+# Initialize Pyrogram Client
+app = Client("scraper_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
-def is_admin(user_id):
-    return user_id == ADMIN_ID
+# --- Core Scraping Logic (Executed in Thread Pool) ---
+def get_target(session, target_url):
+    try:
+        r = session.get(target_url, timeout=10)
+        raw = r.text + r.url
+        for h in r.history:
+            raw += h.url
+
+        m = re.search(r"url=(https?://gdflix\.dev/file/[^\s\"'&>]+)", raw)
+        if m:
+            return m.group(1)
+
+        m2 = re.search(r"(https?://gdflix\.dev/file/[^\s\"'`>\\#]+)", raw)
+        if m2:
+            return m2.group(1).split("\\")[0]
+    except Exception:
+        pass
+    return None
+
+def scrape_links(url: str):
+    bot = cloudscraper.create_scraper(
+        browser={"browser": "chrome", "platform": "android", "desktop": False}
+    )
+    
+    res = bot.get(url, timeout=15)
+    if res.status_code != 200:
+        return f"❌ Error: Site returned status code {res.status_code}"
+
+    soup = BeautifulSoup(res.text, "html.parser")
+    items = []
+
+    matches = soup.find_all(string=re.compile(r"GDLink", re.I))
+    for item in matches:
+        parent = item.find_parent(["tr", "li", "div"])
+        if not parent:
+            continue
+
+        anchors = parent.find_all("a", href=True)
+        if not anchors and item.parent.name == "a":
+            anchors = [item.parent]
+
+        for a in anchors:
+            href = a["href"]
+            if "/links/" in href:
+                q = item.strip()
+                if href not in [i["url"] for i in items]:
+                    items.append({"q": q, "url": href})
+
+    if not items:
+        return "❌ No GDLink tracks found on this page."
+
+    output_lines = [f"📂 **Found {len(items)} links. Extracting targets...**\n"]
+    
+    for item in items:
+        final = get_target(bot, item["url"])
+        if final:
+            output_lines.append(f"🔹 **{item['q']}**\n🔗 `{final}`\n")
+        else:
+            output_lines.append(f"🔹 **{item['q']}**\n❌ *Error bypassing link*\n")
+            
+    return "\n".join(output_lines)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    USERS.add(update.effective_user.id)
+# --- Filters & Middlewares ---
+def is_banned(_, __, message: Message):
+    return message.from_user and message.from_user.id in BANNED
 
-    await update.message.reply_text(
-        "👋 Send a URL to process."
+def is_admin(_, __, message: Message):
+    return message.from_user and message.from_user.id in ADMIN_IDS
+
+
+# --- Command Handlers ---
+
+@app.on_message(filters.private & filters.create(is_banned))
+async def banned_user_fallback(client, message: Message):
+    await message.reply_text("🚫 You are banned from using this bot.")
+
+@app.on_message(filters.command("start") & filters.private)
+async def start_cmd(client, message: Message):
+    USERS.add(message.from_user.id)
+    await message.reply_text(
+        f"👋 **Hello {message.from_user.first_name}!**\n\n"
+        "Send me a supported link (e.g., Tollyflix), and I will extract the direct GDFlix links for you."
     )
 
-
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "/start\n"
-        "/help\n"
-        "/ping\n"
-        "/users\n"
-        "/ban <id>\n"
-        "/unban <id>\n"
-        "/restart"
+@app.on_message(filters.command("help") & filters.private)
+async def help_cmd(client, message: Message):
+    await message.reply_text(
+        "📖 **Help Menu**\n\n"
+        "Just send a valid movie/series link directly into the chat.\n\n"
+        "**Commands:**\n"
+        "/start - Start the bot\n"
+        "/help - Show this message\n"
+        "/ping - Check bot latency"
     )
 
-
-async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🏓 Pong")
-
-
-async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    if not is_admin(update.effective_user.id):
-        return
-
-    if not USERS:
-        await update.message.reply_text("No users.")
-        return
-
-    txt = f"Users: {len(USERS)}\n\n"
-    txt += "\n".join(map(str, USERS))
-
-    await update.message.reply_text(txt[:4000])
+@app.on_message(filters.command("ping") & filters.private)
+async def ping_cmd(client, message: Message):
+    await message.reply_text("🏓 **Pong! Bot is active.**")
 
 
-async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+# --- Admin Commands ---
 
-    if not is_admin(update.effective_user.id):
-        return
+@app.on_message(filters.command("restart") & filters.private & filters.create(is_admin))
+async def restart_cmd(client, message: Message):
+    await message.reply_text("🔄 **Restarting bot...**")
+    os.execl(sys.executable, sys.executable, *sys.argv)
 
-    if not context.args:
-        await update.message.reply_text("Usage: /ban USER_ID")
-        return
+@app.on_message(filters.command("ban") & filters.private & filters.create(is_admin))
+async def ban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/ban user_id`")
+    try:
+        user_id = int(message.command[1])
+        BANNED.add(user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been banned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("unban") & filters.private & filters.create(is_admin))
+async def unban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/unban user_id`")
+    try:
+        user_id = int(message.command[1])
+        BANNED.discard(user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been unbanned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("users") & filters.private & filters.create(is_admin))
+async def users_cmd(client, message: Message):
+    await message.reply_text(f"📊 **Total Active Users:** `{len(USERS)}` \n🚫 **Total Banned:** `{len(BANNED)}`")
+
+
+# --- URL Scraping Handler ---
+
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
+async def URL_handler(client, message: Message):
+    USERS.add(message.from_user.id)
+    text = message.text.strip()
+
+    # URL Validation
+    if not re.match(r"^https?://[^\s]+", text):
+        return await message.reply_text("❌ Please send a valid HTTP/HTTPS URL.")
+
+    status_msg = await message.reply_text("🔍 **Processing link, please wait...**")
 
     try:
-        uid = int(context.args[0])
-        BANNED.add(uid)
-
-        await update.message.reply_text(
-            f"✅ Banned {uid}"
-        )
-
-    except:
-        await update.message.reply_text("Invalid ID")
-
-
-async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    if not is_admin(update.effective_user.id):
-        return
-
-    if not context.args:
-        await update.message.reply_text(
-            "Usage: /unban USER_ID"
-        )
-        return
-
-    try:
-        uid = int(context.args[0])
-
-        if uid in BANNED:
-            BANNED.remove(uid)
-
-        await update.message.reply_text(
-            f"✅ Unbanned {uid}"
-        )
-
-    except:
-        await update.message.reply_text("Invalid ID")
-
-
-async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    if not is_admin(update.effective_user.id):
-        return
-
-    await update.message.reply_text(
-        "🔄 Restarting..."
-    )
-
-    python = sys.executable
-    os.execl(python, python, *sys.argv)
-
-
-async def handle_message(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
-    user_id = update.effective_user.id
-
-    USERS.add(user_id)
-
-    if user_id in BANNED:
-        return
-
-    text = update.message.text.strip()
-
-    if not (
-        text.startswith("http://")
-        or text.startswith("https://")
-    ):
-        await update.message.reply_text(
-            "❌ Send a valid URL."
-        )
-        return
-
-    msg = await update.message.reply_text(
-        "🔍 Processing..."
-    )
-
-    try:
-        result = await asyncio.to_thread(
-            process_url,
-            text
-        )
-
-        await msg.edit_text(
-            result[:4000]
-        )
-
+        # Run blocking scraper inside a thread pool to maintain async capability
+        result = await asyncio.to_thread(scrape_links, text)
+        await status_msg.edit_text(result, disable_web_page_preview=True)
     except Exception as e:
-        await msg.edit_text(
-            f"❌ Error:\n{e}"
-        )
+        await status_msg.edit_text(f"⚠️ **An error occurred processing the request:**\n`{str(e)}`")
 
 
-def main():
-
-    app = Application.builder() \
-        .token(BOT_TOKEN) \
-        .build()
-
-    app.add_handler(
-        CommandHandler("start", start)
-    )
-
-    app.add_handler(
-        CommandHandler("help", help_cmd)
-    )
-
-    app.add_handler(
-        CommandHandler("ping", ping)
-    )
-
-    app.add_handler(
-        CommandHandler("users", users_cmd)
-    )
-
-    app.add_handler(
-        CommandHandler("ban", ban_cmd)
-    )
-
-    app.add_handler(
-        CommandHandler("unban", unban_cmd)
-    )
-
-    app.add_handler(
-        CommandHandler("restart", restart)
-    )
-
-    app.add_handler(
-        MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
-            handle_message
-        )
-    )
-
-    print("Bot started...")
-
-    app.run_polling()
-
-
+# --- Execution Entry Point ---
 if __name__ == "__main__":
-    main()
+    print("Bot is starting...")
+    app.run()
