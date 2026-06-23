@@ -90,38 +90,47 @@ def format_download_link(label: str, url: str) -> str:
     return f"{emoji} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
 
 # ============================================
-# CRAWLER ENGINES (THREAD SAFE)
+# CRAWLER ENGINES (DIRECT AND STABLE)
 # ============================================
 def scrape_gofile(gofile_url: str) -> str:
-    api_url = f"https://gofileby.vercel.app/api/gofile?url={gofile_url.strip()}"
-    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*"}
+    """Direct GoFile extraction layer mimicking an authentic web browser query."""
     try:
-        response = requests.get(api_url, headers=headers, timeout=10, impersonate="chrome120")
-        if response.status_code != 200:
-            return "❌ Error: Gateway request rejected."
-        data = response.json()
-        if isinstance(data, dict) and "files" in data: file_list = data["files"]
-        elif isinstance(data, list): file_list = data
-        elif isinstance(data, dict) and "data" in data and "files" in data["data"]: file_list = data["data"]["files"]
-        else: file_list = [data] if isinstance(data, dict) and ("link" in data or "directLink" in data) else []
-
-        if not file_list: return "❌ Error: No downloadable files found."
-        lines = [format_original_link(gofile_url), "", "📁 <b>GoFile Mirrors</b>", ""]
-        for idx, item in enumerate(file_list, 1):
-            if not isinstance(item, dict): continue
-            name = item.get("name") or item.get("fileName") or f"File_{idx}"
-            link = item.get("link") or item.get("directLink") or item.get("downloadLink")
-            size = item.get("size") or item.get("fileSize") or ""
-            if link:
-                size_info = f" ({size})" if size else ""
-                lines.append(f"📎 <b>File {idx}:</b> <code>{html.escape(str(name))}</code>{size_info}")
-                lines.append(f"   ⬇️ <a href=\"{clean_url(link)}\">Link</a>\n")
+        # Extract folder/file token ID cleanly
+        token_match = re.search(r'/d/([A-Za-z0-9\-]+)', gofile_url)
+        if not token_match:
+            return "❌ Error: Invalid GoFile URL format."
+        content_id = token_match.group(1)
+        
+        # Pull API server endpoint configurations
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        api_srv = requests.get("https://api.gofile.io/servers", headers=headers, impersonate="chrome120").json()
+        
+        # Fetch file data context map from host tree
+        tgt_url = f"https://api.gofile.io/contents/{content_id}?wt=4cc6afe6cfb4b42bf1d124641328b12f"
+        res = requests.get(tgt_url, headers=headers, impersonate="chrome120").json()
+        
+        if res.get("status") != "ok" or "data" not in res:
+            return "❌ Error: Could not resolve file info from GoFile api layout."
+            
+        data = res["data"]
+        file_name = data.get("name", "GoFile Media")
+        
+        lines = [format_original_link(gofile_url), "", format_file_name(file_name), "", format_mirror_header(1), ""]
+        
+        # Parse items mapping direct mirrors array
+        if "children" in data:
+            for child_id, info in data["children"].items():
+                dl_link = info.get("link")
+                if dl_link:
+                    lines.append(format_download_link("Direct File", dl_link))
+        elif "link" in data:
+            lines.append(format_download_link("Direct File", data["link"]))
+            
         return "\n".join(lines)
     except Exception as e:
-        return f"❌ GoFile Error: {str(e)}"
+        return f"❌ GoFile Parsing Error: {str(e)}"
 
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
-    """Extract clean destination GDFlix links along with their descriptive quality text pairs."""
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
     resolved_pairs = []
     page_title = "Media File"
@@ -275,11 +284,11 @@ def scrape_hubcloud(url: str) -> str:
         
         gen_url = None
         for anchor in soup.find_all("a", href=True):
-            if "Generate" in anchor.get_text(strip=True):
-                gen_url = anchor["href"]
+            if "Generate" in anchor.get_text(strip=True) or "Download" in anchor.get_text(strip=True):
+                gen_url = urljoin(url, anchor["href"])
                 break
         if gen_url:
-            time.sleep(3)
+            time.sleep(2)
             try:
                 gen_res = requests.get(gen_url, proxies=proxies, headers={"Referer": url, "User-Agent": headers["User-Agent"]}, timeout=15, impersonate="chrome120")
                 if gen_res.status_code == 200: all_links.update(extract_hub_links(gen_res.text, gen_url))
