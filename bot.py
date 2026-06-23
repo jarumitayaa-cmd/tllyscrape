@@ -90,46 +90,58 @@ def format_download_link(label: str, url: str) -> str:
     return f"{emoji} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
 
 # ============================================
-# UPGRADED BYPASS CRAWLER ENGINES
+# EXTRACTION ENGINES
 # ============================================
 def scrape_gofile(gofile_url: str) -> str:
-    """Uses curl_cffi impersonation layer to safely bypass GoFile's latest API restrictions."""
+    """Extracts live web tokens dynamically to satisfy Cloudflare parameters."""
     try:
         token_match = re.search(r'/d/([A-Za-z0-9\-]+)', gofile_url)
         if not token_match:
-            return "❌ Error: Invalid GoFile URL format."
+            return "❌ Error: Invalid GoFile URL layout."
         content_id = token_match.group(1)
         
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": "en-US,en;q=0.9",
             "Origin": "https://gofile.io",
             "Referer": gofile_url,
         }
         
-        # TLS fingerprint emulation mapping Chrome desktop layout
-        session = requests.Session(impersonate="chrome120")
+        session = requests.Session(impersonate="chrome124")
         
-        # Get dynamic site configurations & temporary token allocation
+        # Phase 1: Fetch GoFile main page to harvest the dynamic configuration token
+        main_html = session.get("https://gofile.io/", headers={"User-Agent": headers["User-Agent"]}, timeout=10).text
+        wt_token = "4cc6afe6cfb4b42bf1d124641328b12f"  # Reliable fallback
+        
+        # Scrape script locations for custom validation components
+        all_scripts = re.findall(r'src="([^"]+)"', main_html)
+        for script_path in all_scripts:
+            if "main" in script_path or "app" in script_path:
+                try:
+                    js_url = urljoin("https://gofile.io/", script_path)
+                    js_content = session.get(js_url, timeout=5).text
+                    found_wt = re.search(r'wt\s*:\s*["\']([a-f0-9]{32})["\']', js_content)
+                    if found_wt:
+                        wt_token = found_wt.group(1)
+                        break
+                except:
+                    pass
+
+        # Phase 2: Request guest session authorization
         token_res = session.post("https://api.gofile.io/accounts", headers=headers, timeout=10).json()
         if token_res.get("status") == "ok":
-            token = token_res["data"]["token"]
-            headers["Authorization"] = f"Bearer {token}"
-        else:
-            # Fallback behavior using anonymous retrieval strategy
-            pass
+            headers["Authorization"] = f"Bearer {token_res['data']['token']}"
 
-        # Pull container content fields directly from GoFile API backend
-        tgt_url = f"https://api.gofile.io/contents/{content_id}?wt=4cc6afe6cfb4b42bf1d124641328b12f"
+        # Phase 3: Query folder data with validated parameters
+        tgt_url = f"https://api.gofile.io/contents/{content_id}?wt={wt_token}"
         res = session.get(tgt_url, headers=headers, timeout=10).json()
         
         if res.get("status") != "ok" or "data" not in res:
-            return "❌ Error: GoFile API rejected the automated token configuration."
+            return "❌ Error: GoFile backend rejected the session validation tokens. Please re-try in a moment."
             
         data = res["data"]
         file_name = data.get("name", "GoFile Media Asset")
-        
         lines = [format_original_link(gofile_url), "", format_file_name(file_name), "", format_mirror_header(1), ""]
         links_found = False
         
@@ -144,11 +156,11 @@ def scrape_gofile(gofile_url: str) -> str:
             links_found = True
             
         if not links_found:
-            return "❌ Error: Folder structure pulled successfully, but no download links are present."
+            return "❌ Error: The structure was found, but the download links are empty or processing."
             
         return "\n".join(lines)
     except Exception as e:
-        return f"❌ GoFile Parsing Error: {str(e)}"
+        return f"❌ GoFile Engine Failure: {str(e)}"
 
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
@@ -272,11 +284,11 @@ def extract_hub_links(html_content: str, base_url: str) -> dict:
         text = anchor.get_text(strip=True).upper()
         if not href or href.startswith("#") or "javascript" in href.lower(): continue
         
-        # SANITIZATION FILTER: Drop third-party gateway wrapper URLs entirely
-        if "gamerxyt.com" in href.lower() or "hubcloud.php" in href.lower():
+        # PROTECTIVE SANDBOX FILTER: Drop external shorteners/gateways completely
+        if any(bad in href.lower() for bad in ["gamerxyt.com", "hubcloud.php", "generate", "?host="]):
             continue
             
-        if any(x in text for x in ["LOGIN", "ACCOUNT", "SIGN", "TUTORIAL", "HOME", "ADMIN"]): continue
+        if any(x in text for x in ["LOGIN", "ACCOUNT", "SIGN", "TUTORIAL", "HOME", "ADMIN", "GENERATE"]): continue
         is_dl = False
         lbl = anchor.get_text(strip=True) or "Download Link"
         if any(x in text for x in ["DOWNLOAD", "GET", "LINK", "FILE", "MIRROR", "SERVER", "FSL", "ZIPDISK", "PIXEL"]): is_dl = True
@@ -286,16 +298,12 @@ def extract_hub_links(html_content: str, base_url: str) -> dict:
             if full_url not in seen_urls:
                 seen_urls.add(full_url)
                 lbl = re.sub(r'[\-_:]', '', lbl).strip()
-                if not lbl or len(lbl) < 2:
+                if not lbl or len(lbl) < 2 or "LINK" in lbl.upper():
                     if "fsl" in href.lower(): lbl = "FSL Server"
                     elif "zipdisk" in href.lower(): lbl = "ZipDisk Server"
                     elif "pixel" in href.lower(): lbl = "PixelServer"
-                    else: lbl = "Download Link"
+                    else: lbl = "Download Mirror"
                 lbl = re.sub(r'(?i)^Download\s+|\s+Download$', '', lbl)
-                
-                # Make sure structural strings like 'Generate Direct Download Link' are dropped
-                if "GENERATE" in lbl.upper():
-                    continue
                 server_links[lbl] = full_url
     return server_links
 
