@@ -90,52 +90,49 @@ def format_download_link(label: str, url: str) -> str:
     return f"{emoji} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
 
 # ============================================
-# RE-ENGINEERED CRAWLER ENGINES
+# UPGRADED BYPASS CRAWLER ENGINES
 # ============================================
 def scrape_gofile(gofile_url: str) -> str:
-    """Bypasses GoFile protections by extracting app values via cloudscraper token pools."""
+    """Uses curl_cffi impersonation layer to safely bypass GoFile's latest API restrictions."""
     try:
         token_match = re.search(r'/d/([A-Za-z0-9\-]+)', gofile_url)
         if not token_match:
-            return "❌ Error: Invalid GoFile URL layout."
+            return "❌ Error: Invalid GoFile URL format."
         content_id = token_match.group(1)
         
-        scraper = cloudscraper.create_scraper()
-        
-        # Pull layout configs using clean browser emulation signatures
-        main_page = scraper.get(gofile_url, timeout=10).text
-        wt_token = ""
-        wt_match = re.search(r'wt\s*=\s*["\']([a-f0-9]+)["\']', main_page)
-        if wt_match:
-            wt_token = wt_match.group(1)
-        else:
-            wt_token = "4cc6afe6cfb4b42bf1d124641328b12f" # Fallback key token structure
-            
-        # Initialize an authorized dynamic request container
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
             "Origin": "https://gofile.io",
-            "Referer": gofile_url
+            "Referer": gofile_url,
         }
         
-        account_req = scraper.post("https://api.gofile.io/accounts", headers=headers, timeout=10)
-        if account_req.status_code == 200:
-            acc_data = account_req.json()
-            if acc_data.get("status") == "ok":
-                headers["Authorization"] = f"Bearer {acc_data['data']['token']}"
+        # TLS fingerprint emulation mapping Chrome desktop layout
+        session = requests.Session(impersonate="chrome120")
+        
+        # Get dynamic site configurations & temporary token allocation
+        token_res = session.post("https://api.gofile.io/accounts", headers=headers, timeout=10).json()
+        if token_res.get("status") == "ok":
+            token = token_res["data"]["token"]
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            # Fallback behavior using anonymous retrieval strategy
+            pass
 
-        tgt_url = f"https://api.gofile.io/contents/{content_id}?wt={wt_token}"
-        res = scraper.get(tgt_url, headers=headers, timeout=10).json()
+        # Pull container content fields directly from GoFile API backend
+        tgt_url = f"https://api.gofile.io/contents/{content_id}?wt=4cc6afe6cfb4b42bf1d124641328b12f"
+        res = session.get(tgt_url, headers=headers, timeout=10).json()
         
         if res.get("status") != "ok" or "data" not in res:
-            return "❌ Error: Cloudflare authorization or rate limiting blocked GoFile scraping loop."
+            return "❌ Error: GoFile API rejected the automated token configuration."
             
         data = res["data"]
-        file_name = data.get("name", "GoFile Container Asset")
-        lines = [format_original_link(gofile_url), "", format_file_name(file_name), "", format_mirror_header(1), ""]
+        file_name = data.get("name", "GoFile Media Asset")
         
+        lines = [format_original_link(gofile_url), "", format_file_name(file_name), "", format_mirror_header(1), ""]
         links_found = False
+        
         if "children" in data and data["children"]:
             for child_id, info in data["children"].items():
                 dl_link = info.get("link")
@@ -147,11 +144,11 @@ def scrape_gofile(gofile_url: str) -> str:
             links_found = True
             
         if not links_found:
-            return "❌ Error: The file layout data was found, but direct download mirrors are empty or deleted."
+            return "❌ Error: Folder structure pulled successfully, but no download links are present."
             
         return "\n".join(lines)
     except Exception as e:
-        return f"❌ GoFile Extraction Engine Failure: {str(e)}"
+        return f"❌ GoFile Parsing Error: {str(e)}"
 
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
@@ -274,6 +271,11 @@ def extract_hub_links(html_content: str, base_url: str) -> dict:
         href = anchor.get("href", "").strip()
         text = anchor.get_text(strip=True).upper()
         if not href or href.startswith("#") or "javascript" in href.lower(): continue
+        
+        # SANITIZATION FILTER: Drop third-party gateway wrapper URLs entirely
+        if "gamerxyt.com" in href.lower() or "hubcloud.php" in href.lower():
+            continue
+            
         if any(x in text for x in ["LOGIN", "ACCOUNT", "SIGN", "TUTORIAL", "HOME", "ADMIN"]): continue
         is_dl = False
         lbl = anchor.get_text(strip=True) or "Download Link"
@@ -290,11 +292,14 @@ def extract_hub_links(html_content: str, base_url: str) -> dict:
                     elif "pixel" in href.lower(): lbl = "PixelServer"
                     else: lbl = "Download Link"
                 lbl = re.sub(r'(?i)^Download\s+|\s+Download$', '', lbl)
+                
+                # Make sure structural strings like 'Generate Direct Download Link' are dropped
+                if "GENERATE" in lbl.upper():
+                    continue
                 server_links[lbl] = full_url
     return server_links
 
 def scrape_hubcloud(url: str) -> str:
-    """Follows HubCloud layout updates by triggering custom simulation landing target maps."""
     scraper = cloudscraper.create_scraper()
     cleaned_links = {}
     try:
@@ -305,14 +310,14 @@ def scrape_hubcloud(url: str) -> str:
         
         all_links = extract_hub_links(response.text, url)
         
-        # Pull links hiding inside dynamic form generation layouts
         gen_url = None
         for anchor in soup.find_all("a", href=True):
             href_str = anchor["href"].lower()
             text_str = anchor.get_text(strip=True).lower()
             if any(x in text_str for x in ["generate", "download", "click here", "unlock"]) or "/download/" in href_str:
-                gen_url = urljoin(url, anchor["href"])
-                break
+                if "gamerxyt.com" not in href_str:
+                    gen_url = urljoin(url, anchor["href"])
+                    break
                 
         if gen_url:
             time.sleep(2)
