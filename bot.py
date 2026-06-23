@@ -121,8 +121,9 @@ def scrape_gofile(gofile_url: str) -> str:
         return f"❌ GoFile Error: {str(e)}"
 
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
+    """Extract clean destination GDFlix links along with their descriptive quality text pairs."""
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
-    resolved_endpoints = []
+    resolved_pairs = []
     page_title = "Media File"
     try:
         response = bot.get(tolly_url, timeout=12)
@@ -132,42 +133,41 @@ def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
         if soup.title:
             page_title = TITLE_CLEAN_MATCH.sub('', soup.title.get_text(strip=True)).strip(" -|")
 
-        candidates = []
         matches = soup.find_all(string=re.compile(r"GDLink", re.I))
         for item in matches:
+            label = item.strip()
             parent = item.find_parent(["tr", "li", "div"])
             if not parent: continue
             anchors = parent.find_all("a", href=True)
             if not anchors and item.parent.name == "a": anchors = [item.parent]
             for a in anchors:
                 href = a["href"].strip()
-                if "/links/" in href and href not in candidates: candidates.append(href)
+                if "/links/" in href:
+                    try:
+                        redirect_trace = bot.get(href, timeout=8)
+                        payload = redirect_trace.text + redirect_trace.url
+                        for history_frame in redirect_trace.history: payload += history_frame.url
 
-        for shortcut_url in candidates:
-            try:
-                redirect_trace = bot.get(shortcut_url, timeout=8)
-                payload = redirect_trace.text + redirect_trace.url
-                for history_frame in redirect_trace.history: payload += history_frame.url
+                        found_url = None
+                        for strat in [GDFLIX_STRATEGY_A, GDFLIX_RAW_MATCH]:
+                            m = strat.search(payload)
+                            if m:
+                                found_url = m.group(1).split("\\")[0]
+                                break
+                        else:
+                            m_b = GDFLIX_STRATEGY_B.search(payload)
+                            if m_b: found_url = urllib.parse.unquote(m_b.group(1))
+                            else:
+                                m_c = GDFLIX_STRATEGY_C.search(payload)
+                                if m_c: found_url = m_c.group(1)
 
-                for strat in [GDFLIX_STRATEGY_A, GDFLIX_RAW_MATCH]:
-                    m = strat.search(payload)
-                    if m:
-                        target = m.group(1).split("\\")[0]
-                        if target not in resolved_endpoints: resolved_endpoints.append(target)
-                        break
-                else:
-                    m_b = GDFLIX_STRATEGY_B.search(payload)
-                    if m_b:
-                        target = urllib.parse.unquote(m_b.group(1))
-                        if target not in resolved_endpoints: resolved_endpoints.append(target)
-                        continue
-                    m_c = GDFLIX_STRATEGY_C.search(payload)
-                    if m_c:
-                        target = m_c.group(1)
-                        if target not in resolved_endpoints: resolved_endpoints.append(target)
-            except: pass
+                        if found_url and "gdflix.dev" in found_url.lower():
+                            if (label, found_url) not in resolved_pairs:
+                                resolved_pairs.append((label, found_url))
+                    except:
+                        if (label, "ERROR") not in resolved_pairs: resolved_pairs.append((label, "ERROR"))
     except: pass
-    return page_title, resolved_endpoints
+    return page_title, resolved_pairs
 
 def scrape_gdflix(url: str) -> dict:
     raw_proxy = os.getenv("SCRAPER_PROXY", "").strip()
@@ -418,19 +418,15 @@ async def users_cmd(client, message: Message):
 async def broadcast_cmd(client: Client, message: Message):
     if not message.reply_to_message:
         return await message.reply_text("❌ Please reply to a message or asset to broadcast it.")
-    
     all_users = load_ids(USERS_FILE)
     status = await message.reply_text(f"📢 <b>Initializing broadcast to {len(all_users)} users...</b>")
     success, failed = 0, 0
-    
     for uid in all_users:
         try:
             await message.reply_to_message.copy(chat_id=uid)
             success += 1
             await asyncio.sleep(0.2)
-        except:
-            failed += 1
-            
+        except: failed += 1
     await status.edit_text(f"📢 <b>Broadcast Complete!</b>\n\n✅ Delivered: <code>{success}</code>\n❌ Failed/Blocked: <code>{failed}</code>")
 
 # ============================================
@@ -452,7 +448,6 @@ async def master_processing_node(client: Client, message: Message):
     log_text = (
         f"📝 <b>User Request Dispatched</b>\n━━━━━━━━━━━━━━━━━━━━\n"
         f"👤 <b>User:</b> {user.first_name}\n🆔 <b>ID:</b> <code>{user.id}</code>\n"
-        f"🌐 <b>Username:</b> @{user.username if user.username else 'None'}\n"
         f"⚙️ <b>Command Mode:</b> {'/tf premium' if is_tf_cmd else 'Direct Paste/Scrape'}\n"
         f"💬 <b>Input payload:</b>\n<code>{payload}</code>"
     )
@@ -466,30 +461,37 @@ async def master_processing_node(client: Client, message: Message):
         url_lower = url_node.lower()
         result_text = None
 
-        if any(d in url_lower for d in ["tollyflix.", "tollyflix.one", "tollyflix.com"]):
-            movie_title, inner_urls = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
+        if any(d in url_lower for d in ["tollyflix.", "tollyflix.one", "tollyflix.com", "tollyflix.pro"]):
+            movie_title, resolved_pairs = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
             
-            if not inner_urls:
-                result_text = f"❌ <b>Failed to parse any GDLinks from:</b> <code>{clean_url(url_node)}</code>"
+            if not resolved_pairs:
+                result_text = f"❌ <b>Failed to parse any links from:</b> <code>{clean_url(url_node)}</code>"
             elif is_tf_cmd:
                 sub_results = []
-                for inner_url in inner_urls:
-                    if "gdflix.dev" in inner_url.lower():
-                        data = await asyncio.to_thread(scrape_gdflix, inner_url)
-                        bypass_res = format_scraper_output(data, inner_url)
-                        if bypass_res: sub_results.append(bypass_res)
+                for label, target in resolved_pairs:
+                    if target == "ERROR" or "gdflix.dev" not in target.lower():
+                        sub_results.append(f"🔹 <b>{html.escape(label)}</b>\n❌ *Error bypassing link*")
                     else:
-                        sub_results.append(f"🔗 <b>Original:</b> <code>{clean_url(inner_url)}</code>\n\n🔹 <code>{clean_url(inner_url)}</code>")
+                        data = await asyncio.to_thread(scrape_gdflix, target)
+                        bypass_res = format_scraper_output(data, target)
+                        if bypass_res:
+                            sub_results.append(f"🔹 <b>{html.escape(label)}</b>\n{bypass_res}")
                 result_text = "\n\n====================\n\n".join(sub_results) if sub_results else None
             else:
-                lines = [f"🎬 <b>{html.escape(movie_title)}</b>", "", "📂 <b>Extracted Raw GDLinks:</b>"]
-                for i_url in inner_urls: 
-                    lines.append(f"🔹 <code>{clean_url(i_url)}</code>")
+                lines = [f"📂 <b>Found {len(resolved_pairs)} links. Extracting targets...</b>", ""]
+                for label, target in resolved_pairs:
+                    if target == "ERROR" or "gdflix.dev" not in target.lower():
+                        lines.append(f"🔹 {html.escape(label)}\n❌ *Error bypassing link*\n")
+                    else:
+                        lines.append(f"🔹 {html.escape(label)}\n🔗 {clean_url(target)}\n")
                 result_text = "\n".join(lines)
 
         elif "gdflix" in url_lower:
             data = await asyncio.to_thread(scrape_gdflix, url_node)
-            result_text = format_scraper_output(data, url_node)
+            if data and data.get("links"):
+                result_text = format_scraper_output(data, url_node)
+            else:
+                result_text = f"❌ <b>Error:</b> Could not resolve direct mirrors for this link."
 
         elif "hubcloud" in url_lower:
             result_text = await asyncio.to_thread(scrape_hubcloud, url_node)
@@ -498,7 +500,7 @@ async def master_processing_node(client: Client, message: Message):
             result_text = await asyncio.to_thread(scrape_gofile, url_node)
 
         else:
-            result_text = f"{format_original_link(url_node)}\n\n⚠️ <i>Unsupported domain node framework.</i>"
+            result_text = f"🔗 <b>Original:</b> <code>{clean_url(url_node)}</code>\n\n⚠️ <i>Unsupported domain structure.</i>"
 
         if result_text:
             results.append(result_text)
@@ -511,16 +513,9 @@ async def master_processing_node(client: Client, message: Message):
         return
 
     for final_output in results:
-        final_output += f"\n\n⏱️ <i>This prompt and response will auto-delete in 5 minutes.</i>"
-        
-        if len(final_output) > 4096:
-            chunks = [final_output[i:i+4096] for i in range(0, len(final_output), 4096)]
-            for chunk in chunks:
-                out_msg = await message.reply_text(chunk, disable_web_page_preview=True)
-                asyncio.create_task(auto_delete_messages(message, out_msg))
-        else:
-            out_msg = await message.reply_text(final_output, disable_web_page_preview=True)
-            asyncio.create_task(auto_delete_messages(message, out_msg))
+        final_output += f"\n\n⏱️ *This message and your link will automatically delete in 5 minutes.*"
+        out_msg = await message.reply_text(final_output, disable_web_page_preview=True)
+        asyncio.create_task(auto_delete_messages(message, out_msg))
 
 # ============================================
 # SYSTEM INVOCATION
