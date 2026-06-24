@@ -15,7 +15,7 @@ from pyrogram.types import Message
 # ⚙️ CONFIGURATION & VARIABLES
 # ============================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-API_ID = int(os.getenv("API_ID", "0"))  # Replace 0 with your actual API ID if not using env
+API_ID = int(os.getenv("API_ID", "0"))  
 API_HASH = os.getenv("API_HASH", "YOUR_API_HASH_HERE")
 
 # ============================================
@@ -23,7 +23,7 @@ API_HASH = os.getenv("API_HASH", "YOUR_API_HASH_HERE")
 # ============================================
 GDFLIX_STRATEGY_A = re.compile(r"url=(https?://gdflix\.dev/file/[^\s\"'&>]+)")
 GDFLIX_STRATEGY_B = re.compile(r'(?i)[?&]url=(https?://(?:xpshort\.com|api\.minifyurls\.com)[^&"\'\s>]+)')
-GDFLIX_STRATEGY_C = re.compile(r"(https?://(?:xpshort\.com|api\.minifyurls\.com)[^\s\"'`>\\#]+)")
+GDFLIX_STRATEGY_C = re.compile(r"(https?://(?:[a-zA-Z0-9\-]+\.)*(?:xpshort\.com|api\.minifyurls\.com|toonworld4all\.[a-zA-Z]+)[^\s\"'`>\\#]*)")
 GDFLIX_RAW_MATCH  = re.compile(r"(https?://gdflix\.dev/file/[^\s\"'`>\\#]+)")
 NAME_FIELD_MATCH  = re.compile(r'(?i)\bName\s*:\s*')
 TITLE_CLEAN_MATCH = re.compile(r'(?i)\b(gdflix|download|watch online)\b.*')
@@ -98,7 +98,7 @@ def scrape_gofile(gofile_url: str) -> str:
     try:
         response = requests.get(api_url, headers=headers, timeout=10, impersonate="chrome120")
         if response.status_code != 200:
-            return f"❌ <b>Error: GoFile source engine returned status code ({response.status_code}).</b>"
+            return f"❌ <b>Error: GoFile engine returned code ({response.status_code}).</b>"
         data = response.json()
         file_list = []
         if isinstance(data, dict):
@@ -107,9 +107,9 @@ def scrape_gofile(gofile_url: str) -> str:
             elif "link" in data or "directLink" in data: file_list = [data]
         elif isinstance(data, list): file_list = data
 
-        if not file_list: return "❌ <b>Error: Empty file data returned from the link wrapper.</b>"
+        if not file_list: return "❌ <b>Error: Empty GoFile response signature.</b>"
 
-        lines = [f"🔗 <b>Original Link:</b> <a href=\"{clean_url(gofile_url)}\">Click Here</a>\n", "📂 <b>GoFile Content Found:</b>\n"]
+        lines = [f"🔗 <b>Original Link:</b> <a href=\"{clean_url(gofile_url)}\">Click Here</a>\n", "📂 <b>GoFile Content:</b>\n"]
         for idx, item in enumerate(file_list, 1):
             if not isinstance(item, dict): continue
             name = item.get("name") or item.get("fileName") or f"File_{idx}"
@@ -117,10 +117,10 @@ def scrape_gofile(gofile_url: str) -> str:
             size = item.get("size") or item.get("fileSize") or ""
             size_info = f" [Size: {size}]" if size else ""
             if link:
-                lines.append(f"📄 File {idx}: <code>{html.escape(str(name))}</code>{size_info}\n📥 Target: <a href=\"{clean_url(link)}\">Click here to Download</a>\n")
+                lines.append(f"📄 File {idx}: <code>{html.escape(str(name))}</code>{size_info}\n📥 Target: <a href=\"{clean_url(link)}\">Download File</a>\n")
         return "\n".join(lines)
     except Exception as e:
-        return f"❌ <b>Error resolving GoFile elements:</b> <code>{str(e)}</code>"
+        return f"❌ <b>Error resolving GoFile:</b> <code>{str(e)}</code>"
 
 def extract_gdflix_from_tollyflix(tolly_url: str) -> list:
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
@@ -159,7 +159,7 @@ def extract_gdflix_from_toonworld(tw_url: str) -> list:
     visited_pool = set()
 
     def deep_crawl(current_url):
-        if current_url in visited_pool or len(visited_pool) > 12: return
+        if current_url in visited_pool or len(visited_pool) > 15: return
         visited_pool.add(current_url)
         try:
             res = bot.get(current_url, timeout=8)
@@ -167,30 +167,32 @@ def extract_gdflix_from_toonworld(tw_url: str) -> list:
             payload = res.text + res.url
             for h in res.history: payload += h.url
 
-            for sm in GDFLIX_STRATEGY_C.findall(payload):
-                unwrapped = unwrap_url(sm.split("\\")[0].split('"')[0].split("'")[0])
-                if unwrapped not in resolved_endpoints: resolved_endpoints.append(unwrapped)
-
+            # Match raw gdflix links anywhere inside scripts or landing texts
             gdflix_match = GDFLIX_RAW_MATCH.search(payload)
             if gdflix_match:
-                found = gdflix_match.group(1).split("\\")[0]
-                if found not in resolved_endpoints: resolved_endpoints.append(found)
-                return
+                found = gdflix_match.group(1).split("\\")[0].split('"')[0].split("'")[0]
+                if found not in resolved_endpoints: 
+                    resolved_endpoints.append(found)
 
             soup = BeautifulSoup(res.text, "html.parser")
             for anchor in soup.find_all("a", href=True):
                 href = urljoin(current_url, anchor["href"].strip())
                 text = anchor.get_text(strip=True).upper()
-                if any(x in href.lower() for x in ["telegram.me", "t.me", "wp-content", "javascript:", "#"]): continue
+                
+                if any(x in href.lower() for x in ["telegram.me", "t.me", "wp-content", "javascript:", "#", "twitter.com", "facebook.com"]): 
+                    continue
+                
                 if "gdflix.dev" in href.lower():
                     if href not in resolved_endpoints: resolved_endpoints.append(href)
                     continue
-                if any(x in href.lower() for x in ["/episode/", "/redirect/", "go.toonworld4all"]) or text.isdigit() or "DOWNLOAD" in text:
+                    
+                # Crawl inside alternative redirects and numeric episode buttons
+                if any(x in href.lower() for x in ["/episode/", "/redirect/", "go.toonworld", "links.toonworld", "toonworld4all"]) or text.isdigit() or "DOWNLOAD" in text or "GDLINK" in text:
                     deep_crawl(href)
         except: pass
 
     deep_crawl(tw_url)
-    return resolved_endpoints
+    return list(set(resolved_endpoints))
 
 def scrape_gdflix(url: str) -> dict:
     raw_proxy = os.getenv("SCRAPER_PROXY", "").strip()
@@ -213,22 +215,30 @@ def scrape_gdflix(url: str) -> dict:
                 for anchor in soup.find_all("a", href=True):
                     href = unwrap_url(urljoin(url, anchor["href"]))
                     text = anchor.get_text(strip=True).upper()
-                    if "gofile.io" in href.lower() or "GOFILE" in text: links["GoFile Link"] = href
-                    elif "INSTANT" in text: links["Instant DL"] = href
-                    elif "fastcloud" in href.lower() or "FAST CLOUD" in text: fastcloud_url = href
-                    elif "DOWNLOAD" in text: links[f"Mirror ({text[:10]})"] = href
+                    
+                    # Enhanced string-checking filters supporting new layout variant formats
+                    if "gofile.io" in href.lower() or "GOFILE" in text: 
+                        links["GoFile Link"] = href
+                    elif any(x in text for x in ["INSTANT", "SPEED", "HIGH SPEED", "RE-DL"]): 
+                        links["Instant DL"] = href
+                    elif "fastcloud" in href.lower() or "FAST CLOUD" in text or "ZIPDISK" in text: 
+                        fastcloud_url = href
+                    elif any(x in text for x in ["DOWNLOAD", "MIRROR", "SERVER", "DRIVE"]): 
+                        links[f"Mirror ({text[:14].strip()})"] = href
 
                 if fastcloud_url:
                     fc_res = session.get(fastcloud_url, timeout=8)
                     if fc_res.status_code == 200:
                         fc_soup = BeautifulSoup(fc_res.text, "html.parser")
                         for fc_a in fc_soup.find_all("a", href=True):
-                            if "index" in fc_a.get_text(strip=True).lower():
+                            fc_text = fc_a.get_text(strip=True).lower()
+                            if "index" in fc_text or "download" in fc_text or "direct" in fc_text:
                                 links["Index Link"] = urljoin(fastcloud_url, fc_a["href"])
                                 break
 
                 redirected = {}
-                for label, target in links.items(): redirected[label] = resolve_redirect_url(target, session)
+                for label, target in links.items(): 
+                    redirected[label] = resolve_redirect_url(target, session)
                 return {"file_name": file_name, "links": redirected}
     except: pass
     return {"file_name": "Premium Media File", "links": {"Direct Link": url}}
@@ -251,17 +261,6 @@ def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
 # ============================================
 app = Client("link_bypasser_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
-async def progress_text_animator(msg: Message, stop_event: asyncio.Event):
-    frames = ["◐", "◓", "◑", "◒"]
-    idx = 0
-    while not stop_event.is_set():
-        try:
-            await msg.edit_text(frames[idx], parse_mode=ParseMode.HTML)
-            idx = (idx + 1) % len(frames)
-            await asyncio.sleep(0.8)
-        except asyncio.CancelledError: break
-        except: await asyncio.sleep(0.8)
-
 @app.on_message(filters.command("start") & filters.private)
 async def start_handler(client: Client, message: Message):
     await message.reply_text("👋 <b>Welcome!</b>\nSend me any GDFlix, Tollyflix, GoFile, or Toonworld4all links to extract components.")
@@ -271,10 +270,10 @@ async def gdflix_master_handler(client: Client, message: Message):
     payload = message.text.split(None, 1)[1] if message.command else message.text
     extracted = re.findall(r'(https?://[^\s]+)', payload)[:10]
     urls = [unwrap_url(u) for u in extracted]
-    urls = [u for u in urls if any(x in u.lower() for x in ["gdflix", "tollyflix", "gofile.io", "goflix.sbs", "multiup", "toonworld4all"])]
+    urls = [u for u in urls if any(x in u.lower() for x in ["gdflix", "tollyflix", "gofile.io", "goflix.sbs", "multiup", "toonworld"])]
     if not urls or not client.is_connected: return
 
-    status_msg = await message.reply_text("⚡ <b>Analyzing Request...</b>", quote=True)
+    status_msg = await message.reply_text("⚡ <b>Bypassing and Scraping Layouts...</b>", quote=True)
     compiled = []
 
     for url_node in urls:
@@ -282,14 +281,18 @@ async def gdflix_master_handler(client: Client, message: Message):
         if "gofile.io" in url_lower:
             res = await asyncio.to_thread(scrape_gofile, url_node)
             if res: compiled.append(res)
-        elif "toonworld4all" in url_lower:
+        elif "toonworld" in url_lower:
             inner = await asyncio.to_thread(extract_gdflix_from_toonworld, url_node)
-            for iu in inner:
-                if "gdflix.dev" in iu.lower():
-                    data = await asyncio.to_thread(scrape_gdflix, iu)
-                    fmt = format_scraper_output(data, iu)
-                    if fmt: compiled.append(fmt)
-                else: compiled.append(f"🔗 <b>Resolved Route:</b> <a href=\"{clean_url(iu)}\">Link Target</a>")
+            if inner:
+                for iu in inner:
+                    if "gdflix.dev" in iu.lower():
+                        data = await asyncio.to_thread(scrape_gdflix, iu)
+                        fmt = format_scraper_output(data, iu)
+                        if fmt: compiled.append(fmt)
+                    else: 
+                        compiled.append(f"🔗 <b>Resolved Toonworld Mirror:</b> <a href=\"{clean_url(iu)}\">Link Target</a>")
+            else:
+                compiled.append(f"❌ <b>Failed to extract valid download paths from Toonworld URL.</b>")
         elif any(d in url_lower for d in ["tollyflix.", "tollyflix.one"]):
             inner = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
             for iu in inner:
@@ -302,7 +305,7 @@ async def gdflix_master_handler(client: Client, message: Message):
             if fmt: compiled.append(fmt)
 
     if not compiled:
-        await status_msg.edit_text("❌ <b>Could not trace elements across targets.</b>")
+        await status_msg.edit_text("❌ <b>Could not trace elements across targets. Ensure links are alive.</b>")
         return
 
     await status_msg.edit_text("\n\n---\n\n".join(compiled), disable_web_page_preview=True)
