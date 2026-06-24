@@ -3,6 +3,7 @@
 import os
 import re
 import asyncio
+import sys
 import html
 import urllib.parse
 import cloudscraper
@@ -13,21 +14,44 @@ from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import Message
 
-# --- BOT CONFIGURATION ---
-# It is recommended to use environment variables, but you can hardcode them here if needed.
-API_ID = int(os.getenv("API_ID", "1234567"))          # Replace with your API ID
-API_HASH = os.getenv("API_HASH", "your_api_hash_here") # Replace with your API Hash
-BOT_TOKEN = os.getenv("BOT_TOKEN", "your_bot_token_here") # Replace with your Bot Token
+# --- Environment Variables & Configuration ---
+BOT_TOKEN = os.getenv("BOT_TOKEN", "your_bot_token_here")
+API_ID = int(os.getenv("API_ID", "0"))      # Required by Pyrogram
+API_HASH = os.getenv("API_HASH", "your_api_hash_here")  # Required by Pyrogram
 
-# Initialize the Standalone Pyrogram Client
-app = Client(
-    "gdflix_scraper_bot",
-    api_id=API_ID,
-    api_hash=API_HASH,
-    bot_token=BOT_TOKEN
-)
+# Hardcoded Configuration
+ADMIN_IDS = {2126626977, 1856765089}
+LOG_GROUP_ID = -1003846600411
+DELETE_DELAY = 300  # 5 minutes in seconds
 
-# Regex architectures for deep routing extraction
+# --- File-Based Persistent Tracking ---
+USERS_FILE = "users.txt"
+BANNED_FILE = "banned.txt"
+
+def load_ids(file_path):
+    if not os.path.exists(file_path):
+        return set()
+    with open(file_path, "r") as f:
+        return {int(line.strip()) for line in f if line.strip().isdigit()}
+
+def save_id(file_path, user_id):
+    ids = load_ids(file_path)
+    if user_id not in ids:
+        with open(file_path, "a") as f:
+            f.write(f"{user_id}\n")
+
+def remove_id(file_path, user_id):
+    ids = load_ids(file_path)
+    if user_id in ids:
+        ids.remove(user_id)
+        with open(file_path, "w") as f:
+            for uid in ids:
+                f.write(f"{uid}\n")
+
+# Initialize Pyrogram Client
+app = Client("scraper_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+# --- Regex Architectures for Advanced Extraction ---
 GDFLIX_STRATEGY_A = re.compile(r"url=(https?://gdflix\.dev/file/[^\s\"'&>]+)")
 GDFLIX_STRATEGY_B = re.compile(r'(?i)[?&]url=(https?://(?:xpshort\.com|api\.minifyurls\.com)[^&"\'\s>]+)')
 GDFLIX_STRATEGY_C = re.compile(r"(https?://(?:xpshort\.com|api\.minifyurls\.com)[^\s\"'`>\\#]+)")
@@ -35,6 +59,7 @@ GDFLIX_RAW_MATCH  = re.compile(r"(https?://gdflix\.dev/file/[^\s\"'`>\\#]+)")
 NAME_FIELD_MATCH  = re.compile(r'(?i)\bName\s*:\s*')
 TITLE_CLEAN_MATCH = re.compile(r'(?i)\b(gdflix|download|watch online)\b.*')
 
+# --- URL Helpers and Deep Bypassing Routines ---
 def clean_url(url: str) -> str:
     if not url:
         return ""
@@ -124,12 +149,13 @@ def resolve_redirect_url(target_url, session) -> str:
                 return f"https://t.me/{bot_id}?start={start_id}"
 
         if "busycdn" in final_url.lower():
-            return trace_busycdn_chain(target_url, session)
+            return trace_busycdn_chain(final_url, session)
 
         return final_url
     except:
         return target_url
 
+# --- Core Scrapers ---
 def scrape_gofile(gofile_url: str) -> str:
     api_url = f"https://gofileby.vercel.app/api/gofile?url={gofile_url.strip()}"
     headers = {
@@ -371,13 +397,14 @@ def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
             lines.append(f"🔗 <b>{label}:</b> <a href=\"{clean_url(target_url)}\">Link</a>")
     return "\n".join(lines)
 
+# --- Background Handlers and UI Animators ---
 async def progress_text_animator(msg: Message, stop_event: asyncio.Event):
     """Background animation tracker that flashes text frames sequentially."""
     frames = ["◐", "◓", "◑", "◒"]
     idx = 0
     while not stop_event.is_set():
         try:
-            await msg.edit_text(frames[idx], parse_mode=ParseMode.HTML)
+            await msg.edit_text(f"🔍 <b>Processing links {frames[idx]} please wait...</b>", parse_mode=ParseMode.HTML)
             idx = (idx + 1) % len(frames)
             await asyncio.sleep(0.8)
         except asyncio.CancelledError:
@@ -385,31 +412,147 @@ async def progress_text_animator(msg: Message, stop_event: asyncio.Event):
         except:
             await asyncio.sleep(0.8)
 
-@app.on_message(
-    (filters.command(["scrape", "scrap", "gd", "gdflix"]) | filters.text) & (filters.private | filters.group), 
-    group=-1
-)
-async def gdflix_master_handler(client: Client, message: Message):
-    if message.command:
-        if len(message.command) < 2: return
-        payload = message.text.split(None, 1)[1]
-    else:
-        payload = message.text
+async def auto_delete_messages(user_msg: Message, bot_msgs: list):
+    """Waits for specified delay and safely deletes the user input and bot outputs."""
+    await asyncio.sleep(DELETE_DELAY)
+    try:
+        await user_msg.delete()
+    except:
+        pass
+        
+    for b_msg in bot_msgs:
+        try:
+            await b_msg.delete()
+        except:
+            pass
 
-    # Extract clean target URLs up to bulk processing limits
-    extracted_urls = re.findall(r'(https?://[^\s]+)', payload)[:20]
+# --- Filters & Middlewares ---
+def is_banned(_, __, message: Message):
+    banned_set = load_ids(BANNED_FILE)
+    return message.from_user and message.from_user.id in banned_set
+
+def is_admin(_, __, message: Message):
+    return message.from_user and message.from_user.id in ADMIN_IDS
+
+# --- Standard Command Handlers ---
+@app.on_message(filters.private & filters.create(is_banned))
+async def banned_user_fallback(client, message: Message):
+    await message.reply_text("🚫 You are banned from using this bot.")
+
+@app.on_message(filters.command("start") & filters.private)
+async def start_cmd(client, message: Message):
+    save_id(USERS_FILE, message.from_user.id)
+    await message.reply_text(
+        f"👋 **Hello {message.from_user.first_name}!**\n\n"
+        "Send me supported media links (e.g., Tollyflix, GDFlix, GoFile, Multiup), and I will extract the direct download links for you."
+    )
+
+@app.on_message(filters.command("help") & filters.private)
+async def help_cmd(client, message: Message):
+    await message.reply_text(
+        "📖 **Help Menu**\n\n"
+        "Just send valid links directly into the chat. You can send up to 20 links at once!\n\n"
+        "⚠️ **Note:** To keep the chat clean, generated link results will automatically delete after 5 minutes!\n\n"
+        "**Commands:**\n"
+        "/start - Start the bot\n"
+        "/help - Show this message\n"
+        "/ping - Check bot latency"
+    )
+
+@app.on_message(filters.command("ping") & filters.private)
+async def ping_cmd(client, message: Message):
+    await message.reply_text("🏓 **Pong! Bot is active.**")
+
+# --- Admin Panel Handlers ---
+@app.on_message(filters.command("restart") & filters.private & filters.create(is_admin))
+async def restart_cmd(client, message: Message):
+    await message.reply_text("🔄 **Restarting bot...**")
+    os.execl(sys.executable, sys.executable, *sys.argv)
+
+@app.on_message(filters.command("ban") & filters.private & filters.create(is_admin))
+async def ban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/ban user_id`")
+    try:
+        user_id = int(message.command[1])
+        save_id(BANNED_FILE, user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been banned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("unban") & filters.private & filters.create(is_admin))
+async def unban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/unban user_id`")
+    try:
+        user_id = int(message.command[1])
+        remove_id(BANNED_FILE, user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been unbanned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("users") & filters.private & filters.create(is_admin))
+async def users_cmd(client, message: Message):
+    all_users = load_ids(USERS_FILE)
+    all_banned = load_ids(BANNED_FILE)
+    
+    if not all_users:
+        return await message.reply_text("📊 **Total Active Users:** `0` \n\nNo users recorded yet.")
+    
+    response_text = f"📊 **Bot Users Status Overview**\n"
+    response_text += f"━━━━━━━━━━━━━━━━━━━━\n"
+    response_text += f"👥 **Total Active:** `{len(all_users)}`\n"
+    response_text += f"🚫 **Total Banned:** `{len(all_banned)}`\n\n"
+    response_text += f"📋 **Registered User ID List:**\n"
+    
+    for i, user_id in enumerate(all_users, 1):
+        status_tag = " [BANNED]" if user_id in all_banned else ""
+        response_text += f"{i}. `{user_id}`{status_tag}\n"
+        
+    await message.reply_text(response_text)
+
+# --- Global Activity URL Handler ---
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
+async def URL_handler(client, message: Message):
+    user = message.from_user
+    save_id(USERS_FILE, user.id)
+    payload_text = message.text.strip()
+
+    # 📝 Activity logging to administrative channels
+    username_field = f"@{user.username}" if user.username else "None"
+    log_text = (
+        f"📝 **New User Activity Log**\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 **Name:** {user.first_name} {user.last_name or ''}\n"
+        f"🆔 **User ID:** `{user.id}`\n"
+        f"🌐 **Username:** {username_field}\n"
+        f"💬 **Message Sent:** `{payload_text}`"
+    )
+    try:
+        await client.send_message(chat_id=LOG_GROUP_ID, text=log_text, disable_web_page_preview=True)
+    except Exception as log_err:
+        print(f"Log Error: Check admin permissions in group {LOG_GROUP_ID}! {log_err}")
+
+    # Extract target URLs up to mass-limit (20 links)
+    extracted_urls = re.findall(r'(https?://[^\s]+)', payload_text)[:20]
     urls = [unwrap_url(u) for u in extracted_urls]
     urls = [u for u in urls if any(x in u.lower() for x in ["gdflix", "tollyflix", "gofile.io", "goflix.sbs", "multiup"])]
-    if not urls or not client.is_connected: return
-
-    status_msg = await message.reply_text("⚡ <b>Initializing bypass parameters...</b>", quote=True, parse_mode=ParseMode.HTML)
     
+    if not urls:
+        return await message.reply_text("❌ Please send supported links (GDFlix, Tollyflix, GoFile, Multiup).")
+
+    if not client.is_connected:
+        return
+
+    # Create status message and start animation task
+    status_msg = await message.reply_text("⚡ <b>Initializing bypass parameters...</b>", quote=True, parse_mode=ParseMode.HTML)
     stop_signal = asyncio.Event()
     animation_task = asyncio.create_task(progress_text_animator(status_msg, stop_signal))
     
     compiled_blocks = []
     gate = asyncio.Semaphore(3)
 
+    # Worker running the deep scraping logic in thread pool
     async def worker(url_node: str):
         async with gate:
             if not client.is_connected: return
@@ -445,31 +588,50 @@ async def gdflix_master_handler(client: Client, message: Message):
         animation_task.cancel()
         await asyncio.gather(animation_task, return_exceptions=True)
 
-    if not client.is_connected: return
+    if not client.is_connected: 
+        return
+        
     if not compiled_blocks:
-        try: await status_msg.edit_text("❌ <b>Error: Failed to resolve the target destination links.</b>", parse_mode=ParseMode.HTML)
-        except: pass
+        try: 
+            await status_msg.edit_text("❌ <b>Error: Failed to resolve the target destination links.</b>", parse_mode=ParseMode.HTML)
+        except: 
+            pass
         return
 
+    # Chunking output data to stay safe under Telegram's 4096 character limit per message
     chunks = []
     current_chunk = ""
+    notice_text = f"\n\n⏱️ *This message and your links will automatically delete in 5 minutes.*"
+    
     for block in compiled_blocks:
-        if len(current_chunk) + len(block) + 25 > 4000:
+        if len(current_chunk) + len(block) + len(notice_text) + 25 > 4000:
             chunks.append(current_chunk)
             current_chunk = block
         else:
             current_chunk = f"{current_chunk}\n\n---\n\n{block}" if current_chunk else block
-    if current_chunk: chunks.append(current_chunk)
+            
+    if current_chunk: 
+        chunks.append(current_chunk)
 
+    bot_messages_to_track = []
     try:
         if len(chunks) > 1:
             await status_msg.delete()
             for chunk in chunks:
-                if client.is_connected: await message.reply_text(chunk, disable_web_page_preview=True, parse_mode=ParseMode.HTML)
+                if client.is_connected: 
+                    final_text = chunk + notice_text
+                    out_msg = await message.reply_text(final_text, disable_web_page_preview=True, parse_mode=ParseMode.HTML)
+                    bot_messages_to_track.append(out_msg)
         else:
-            await status_msg.edit_text(chunks[0], disable_web_page_preview=True, parse_mode=ParseMode.HTML)
-    except: pass
+            final_text = chunks[0] + notice_text
+            await status_msg.edit_text(final_text, disable_web_page_preview=True, parse_mode=ParseMode.HTML)
+            bot_messages_to_track.append(status_msg)
+            
+        # 🚀 Spin up the counting task to clean up conversation histories cleanly 
+        asyncio.create_task(auto_delete_messages(message, bot_messages_to_track))
+    except: 
+        pass
 
 if __name__ == "__main__":
-    print("Starting Scraper Bot...")
+    print("Bot is starting...")
     app.run()
