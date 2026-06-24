@@ -1,30 +1,23 @@
-# File Path: bot.py
-
 import os
 import re
 import asyncio
 import sys
-import html
-import urllib.parse
 import cloudscraper
-from curl_cffi import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
 from pyrogram import Client, filters
-from pyrogram.enums import ParseMode
 from pyrogram.types import Message
 
 # --- Environment Variables & Configuration ---
-BOT_TOKEN = os.getenv("BOT_TOKEN", "your_bot_token_here")
-API_ID = int(os.getenv("API_ID", "0"))         # Required Pyrogram API ID
-API_HASH = os.getenv("API_HASH", "your_api_hash_here")  # Required Pyrogram API Hash
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+API_ID = int(os.getenv("API_ID", "0"))      # Required by Pyrogram
+API_HASH = os.getenv("API_HASH")            # Required by Pyrogram
 
-# Hardcoded Configuration Details
+# Hardcoded Configuration
 ADMIN_IDS = {2126626977, 1856765089}
 LOG_GROUP_ID = -1003846600411
 DELETE_DELAY = 300  # 5 minutes in seconds
 
-# --- File-Based Persistent Tracking System ---
+# --- File-Based Persistent Tracking ---
 USERS_FILE = "users.txt"
 BANNED_FILE = "banned.txt"
 
@@ -48,186 +41,223 @@ def remove_id(file_path, user_id):
             for uid in ids:
                 f.write(f"{uid}\n")
 
-# Initialize Standalone Pyrogram Client Instance
+# Initialize Pyrogram Client
 app = Client("scraper_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
-# --- Regex Architectures for Advanced Deep Extraction ---
-GDFLIX_STRATEGY_A = re.compile(r"url=(https?://gdflix\.dev/file/[^\s\"'&>]+)")
-GDFLIX_STRATEGY_B = re.compile(r'(?i)[?&]url=(https?://(?:xpshort\.com|api\.minifyurls\.com)[^&"\'\s>]+)')
-GDFLIX_STRATEGY_C = re.compile(r"(https?://(?:xpshort\.com|api\.minifyurls\.com)[^\s\"'`>\\#]+)")
-GDFLIX_RAW_MATCH  = re.compile(r"(https?://gdflix\.dev/file/[^\s\"'`>\\#]+)")
-NAME_FIELD_MATCH  = re.compile(r'(?i)\bName\s*:\s*')
-TITLE_CLEAN_MATCH = re.compile(r'(?i)\b(gdflix|download|watch online)\b.*')
-
-# --- URL Helpers and Deep Bypassing Routines ---
-def clean_url(url: str) -> str:
-    if not url:
-        return ""
-    return url.strip().replace(" ", "%20").replace('"', '%22').replace('<', '%3C').replace('>', '%3E')
-
-def unwrap_url(target_link: str) -> str:
-    """Strips out the fastcdn-dl gateway wrapper prefix to isolate pure destination URLs."""
-    if not target_link:
-        return ""
-    if "fastcdn-dl.pages.dev" in target_link.lower():
-        parsed = urllib.parse.urlparse(target_link)
-        queries = urllib.parse.parse_qs(parsed.query)
-        if "url" in queries:
-            return urllib.parse.unquote(queries["url"][0])
-    return target_link
-
-def extract_gofile_from_mirror(mirror_url, session) -> str:
-    """Crawls downstream target platforms to retrieve underlying GoFile targets."""
+# --- Core Scraping Logic (Executed in Thread Pool) ---
+def get_target(session, target_url):
     try:
-        response = session.get(mirror_url, timeout=5)
-        if response.status_code == 200:
-            soup = BeautifulSoup(response.text, "html.parser")
-            for anchor in soup.find_all("a", href=True):
-                href = urllib.parse.urljoin(mirror_url, anchor["href"])
-                unwrapped = unwrap_url(href)
-                if "gofile.io" in unwrapped.lower():
-                    return unwrapped
-    except:
+        r = session.get(target_url, timeout=10)
+        raw = r.text + r.url
+        for h in r.history:
+            raw += h.url
+
+        m = re.search(r"url=(https?://gdflix\.dev/file/[^\s\"'&>]+)", raw)
+        if m:
+            return m.group(1)
+
+        m2 = re.search(r"(https?://gdflix\.dev/file/[^\s\"'`>\\#]+)", raw)
+        if m2:
+            return m2.group(1).split("\\")[0]
+    except Exception:
         pass
-    return ""
+    return None
 
-def trace_busycdn_chain(target_url, session) -> str:
-    """Follows location structures and catches variable redirection links in client frames."""
-    try:
-        response = session.get(target_url, timeout=6, allow_redirects=True)
-        final_url = unwrap_url(response.url)
-        if response.status_code == 200 and "busycdn" in target_url.lower():
-            script_match = re.search(r'(?i)(?:window\.location\.href|const\s+downloadUrl|let\s+link)\s*=\s*[\'"]([^\'"]+)[\'"]', response.text)
-            if script_match:
-                return script_match.group(1)
-            soup = BeautifulSoup(response.text, "html.parser")
-            for anchor in soup.find_all("a", href=True):
-                href = urllib.parse.urljoin(final_url, anchor["href"])
-                text = anchor.get_text(strip=True).upper()
-                if "DOWNLOAD" in text or "CLICK HERE" in text or "FSL" in href.upper():
-                    if not any(x in href.lower() for x in ["login", "register", "telegram"]):
-                        return href
-        return final_url
-    except:
-        return target_url
-
-def resolve_redirect_url(target_url, session) -> str:
-    """Traces deep server architecture routes to unify destination structures."""
-    target_url = unwrap_url(target_url)
+def scrape_links(url: str):
+    bot = cloudscraper.create_scraper(
+        browser={"browser": "chrome", "platform": "android", "desktop": False}
+    )
     
-    if "goflix.sbs" in target_url.lower() or "multiup" in target_url.lower():
-        gofile_target = extract_gofile_from_mirror(target_url, session)
-        if gofile_target:
-            return gofile_target
+    res = bot.get(url, timeout=15)
+    if res.status_code != 200:
+        return f"❌ Error: Site returned status code {res.status_code}"
 
-    if "filesgram.xyz" in target_url.lower():
-        parsed = urllib.parse.urlparse(target_url)
-        queries = urllib.parse.parse_qs(parsed.query)
-        bot_id = queries.get("bot", [""])[0]
-        start_id = queries.get("start", [""])[0]
-        if bot_id and start_id:
-            return f"https://t.me/{bot_id}?start={start_id}"
+    soup = BeautifulSoup(res.text, "html.parser")
+    items = []
 
-    if "busycdn" in target_url.lower():
-        return trace_busycdn_chain(target_url, session)
+    matches = soup.find_all(string=re.compile(r"GDLink", re.I))
+    for item in matches:
+        parent = item.find_parent(["tr", "li", "div"])
+        if not parent:
+            continue
 
-    try:
-        response = session.get(target_url, timeout=5, allow_redirects=True)
-        final_url = unwrap_url(response.url)
+        anchors = parent.find_all("a", href=True)
+        if not anchors and item.parent.name == "a":
+            anchors = [item.parent]
 
-        if "goflix.sbs" in final_url.lower() or "multiup" in final_url.lower():
-            gofile_target = extract_gofile_from_mirror(final_url, session)
-            if gofile_target:
-                return gofile_target
+        for a in anchors:
+            href = a["href"]
+            if "/links/" in href:
+                q = item.strip()
+                if href not in [i["url"] for i in items]:
+                    items.append({"q": q, "url": href})
 
-        if "filesgram.xyz" in final_url.lower():
-            parsed = urllib.parse.urlparse(final_url)
-            queries = urllib.parse.parse_qs(parsed.query)
-            bot_id = queries.get("bot", [""])[0]
-            start_id = queries.get("start", [""])[0]
-            if bot_id and start_id:
-                return f"https://t.me/{bot_id}?start={start_id}"
+    if not items:
+        return "❌ No GDLink tracks found on this page."
 
-        if "busycdn" in final_url.lower():
-            return trace_busycdn_chain(final_url, session)
-
-        return final_url
-    except:
-        return target_url
-
-# --- Core Scrapers ---
-def scrape_gofile(gofile_url: str) -> str:
-    api_url = f"https://gofileby.vercel.app/api/gofile?url={gofile_url.strip()}"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Accept": "application/json, text/plain, */*"
-    }
-    try:
-        response = requests.get(api_url, headers=headers, timeout=8, impersonate="chrome120")
-        if response.status_code != 200:
-            return "❌ <b>Error: Gateway node rejected validation parameters.</b>"
-
-        data = response.json()
-        if isinstance(data, dict) and "files" in data:
-            file_list = data["files"]
-        elif isinstance(data, list):
-            file_list = data
-        elif isinstance(data, dict) and "data" in data and "files" in data["data"]:
-            file_list = data["data"]["files"]
+    output_lines = [f"📂 **Found {len(items)} links. Extracting targets...**\n"]
+    
+    for item in items:
+        final = get_target(bot, item["url"])
+        if final:
+            output_lines.append(f"🔹 **{item['q']}**\n🔗 `{final}`\n")
         else:
-            file_list = [data] if isinstance(data, dict) and ("link" in data or "directLink" in data) else []
+            output_lines.append(f"🔹 **{item['q']}**\n❌ *Error bypassing link*\n")
+            
+    return "\n".join(output_lines)
 
-        if not file_list:
-            return "❌ <b>Error: No active files found within this GoFile index.</b>"
 
-        lines = [
-            f"🔗 <b>Original Link:</b> <a href=\"{clean_url(gofile_url)}\">Click Here</a>\n",
-            "📂 <b>GoFile Index Extraction Complete</b>\n"
-        ]
-
-        for idx, item in enumerate(file_list, 1):
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name") or item.get("fileName") or f"File_{idx}"
-            link = item.get("link") or item.get("directLink") or item.get("downloadLink")
-            size = item.get("size") or item.get("fileSize") or ""
-
-            if link:
-                size_info = f" [Size: {size}]" if size else ""
-                lines.append(
-                    f"📄 File {idx}: <code>{html.escape(str(name))}</code>{size_info}\n"
-                    f"📥 Download Target: <a href=\"{clean_url(link)}\">Click Here to Download</a>\n"
-                )
-        return "\n".join(lines)
-    except:
-        try:
-            fallback_text = response.text.strip()
-            if fallback_text.startswith("http"):
-                return (
-                    f"🔗 <b>Original Link:</b> <a href=\"{clean_url(gofile_url)}\">Click Here</a>\n\n"
-                    f"📂 <b>GoFile Source Resolved</b>\n\n"
-                    f"📥 Download Target: <a href=\"{clean_url(fallback_text)}\">Click Here to Download</a>"
-                )
-        except:
-            pass
-        return "❌ <b>Error: Connection timed out or unexpected data signature received.</b>"
-
-def extract_gdflix_from_tollyflix(tolly_url: str) -> list:
-    bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
-    resolved_endpoints = []
+# --- Background Auto-Delete Task ---
+async def auto_delete_messages(user_msg: Message, bot_msg: Message):
+    """Waits for specified delay and safely deletes the user input and bot output."""
+    await asyncio.sleep(DELETE_DELAY)
     try:
-        response = bot.get(tolly_url, timeout=8)
-        if response.status_code != 200:
-            return []
+        await user_msg.delete()
+    except Exception:
+        pass  # User might have deleted it manually already
+        
+    try:
+        await bot_msg.delete()
+    except Exception:
+        pass
 
-        soup = BeautifulSoup(response.text, "html.parser")
-        candidates = []
 
-        matches = soup.find_all(string=re.compile(r"GDLink", re.I))
-        for item in matches:
-            parent = item.find_parent(["tr", "li", "div"])
-            if not parent:
-                continue
-            anchors = parent.find_all("a", href=True)
-            if not anchors and item.parent.name == "a":
-                anchors =
+# --- Filters & Middlewares ---
+def is_banned(_, __, message: Message):
+    banned_set = load_ids(BANNED_FILE)
+    return message.from_user and message.from_user.id in banned_set
+
+def is_admin(_, __, message: Message):
+    return message.from_user and message.from_user.id in ADMIN_IDS
+
+
+# --- Command Handlers ---
+
+@app.on_message(filters.private & filters.create(is_banned))
+async def banned_user_fallback(client, message: Message):
+    await message.reply_text("🚫 You are banned from using this bot.")
+
+@app.on_message(filters.command("start") & filters.private)
+async def start_cmd(client, message: Message):
+    save_id(USERS_FILE, message.from_user.id)
+    await message.reply_text(
+        f"👋 **Hello {message.from_user.first_name}!**\n\n"
+        "Send me a supported link (e.g., Tollyflix), and I will extract the direct GDFlix links for you."
+    )
+
+@app.on_message(filters.command("help") & filters.private)
+async def help_cmd(client, message: Message):
+    await message.reply_text(
+        "📖 **Help Menu**\n\n"
+        "Just send a valid movie/series link directly into the chat.\n\n"
+        "⚠️ **Note:** To keep the chat clean, generated link results will automatically delete after 5 minutes!\n\n"
+        "**Commands:**\n"
+        "/start - Start the bot\n"
+        "/help - Show this message\n"
+        "/ping - Check bot latency"
+    )
+
+@app.on_message(filters.command("ping") & filters.private)
+async def ping_cmd(client, message: Message):
+    await message.reply_text("🏓 **Pong! Bot is active.**")
+
+
+# --- Admin Commands ---
+
+@app.on_message(filters.command("restart") & filters.private & filters.create(is_admin))
+async def restart_cmd(client, message: Message):
+    await message.reply_text("🔄 **Restarting bot...**")
+    os.execl(sys.executable, sys.executable, *sys.argv)
+
+@app.on_message(filters.command("ban") & filters.private & filters.create(is_admin))
+async def ban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/ban user_id`")
+    try:
+        user_id = int(message.command[1])
+        save_id(BANNED_FILE, user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been banned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("unban") & filters.private & filters.create(is_admin))
+async def unban_cmd(client, message: Message):
+    if len(message.command) < 2:
+        return await message.reply_text("❌ Usage: `/unban user_id`")
+    try:
+        user_id = int(message.command[1])
+        remove_id(BANNED_FILE, user_id)
+        await message.reply_text(f"✅ User `{user_id}` has been unbanned.")
+    except ValueError:
+        await message.reply_text("❌ Invalid User ID.")
+
+@app.on_message(filters.command("users") & filters.private & filters.create(is_admin))
+async def users_cmd(client, message: Message):
+    all_users = load_ids(USERS_FILE)
+    all_banned = load_ids(BANNED_FILE)
+    
+    if not all_users:
+        return await message.reply_text("📊 **Total Active Users:** `0` \n\nNo users recorded yet.")
+    
+    response_text = f"📊 **Bot Users Status Overview**\n"
+    response_text += f"━━━━━━━━━━━━━━━━━━━━\n"
+    response_text += f"👥 **Total Active:** `{len(all_users)}`\n"
+    response_text += f"🚫 **Total Banned:** `{len(all_banned)}`\n\n"
+    response_text += f"📋 **Registered User ID List:**\n"
+    
+    for i, user_id in enumerate(all_users, 1):
+        status_tag = " [BANNED]" if user_id in all_banned else ""
+        response_text += f"{i}. `{user_id}`{status_tag}\n"
+        
+    await message.reply_text(response_text)
+
+
+# --- URL Scraping & Global Log Handler ---
+
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
+async def URL_handler(client, message: Message):
+    user = message.from_user
+    save_id(USERS_FILE, user.id)
+    text = message.text.strip()
+
+    # 📝 Generate and Send Log to Group asynchronously
+    username_field = f"@{user.username}" if user.username else "None"
+    log_text = (
+        f"📝 **New User Activity Log**\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 **Name:** {user.first_name} {user.last_name or ''}\n"
+        f"🆔 **User ID:** `{user.id}`\n"
+        f"🌐 **Username:** {username_field}\n"
+        f"💬 **Message Sent:** `{text}`"
+    )
+    
+    try:
+        await client.send_message(chat_id=LOG_GROUP_ID, text=log_text, disable_web_page_preview=True)
+    except Exception as log_err:
+        print(f"Log Error: Make sure bot is admin in logs group! {log_err}")
+
+    # URL Validation
+    if not re.match(r"^https?://[^\s]+", text):
+        return await message.reply_text("❌ Please send a valid HTTP/HTTPS URL.")
+
+    status_msg = await message.reply_text("🔍 **Processing link, please wait...**")
+
+    try:
+        # Run blocking scraper inside a thread pool to maintain async capability
+        result = await asyncio.to_thread(scrape_links, text)
+        
+        # Append a clean notice to the bottom of the user's results
+        result += f"\n\n⏱️ *This message and your link will automatically delete in 5 minutes.*"
+        await status_msg.edit_text(result, disable_web_page_preview=True)
+        
+        # 🚀 Spin up the safe background task to count down and delete messages
+        asyncio.create_task(auto_delete_messages(message, status_msg))
+        
+    except Exception as e:
+        await status_msg.edit_text(f"⚠️ **An error occurred processing the request:**\n`{str(e)}`")
+
+
+# --- Execution Entry Point ---
+if __name__ == "__main__":
+    print("Bot is starting...")
+    app.run()
