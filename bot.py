@@ -66,7 +66,6 @@ def clean_url(url: str) -> str:
     return url.strip().replace(" ", "%20").replace('"', '%22').replace('<', '%3C').replace('>', '%3E')
 
 def unwrap_url(target_link: str) -> str:
-    """Strips out the fastcdn-dl gateway wrapper prefix to isolate pure destination URLs."""
     if not target_link:
         return ""
     if "fastcdn-dl.pages.dev" in target_link.lower():
@@ -180,7 +179,7 @@ def extract_gdflix_from_tollyflix(tolly_url: str) -> list:
     return resolved_endpoints
 
 def extract_gdflix_from_toonworld(tw_url: str) -> list:
-    """Scrapes Toonworld4all pages to extract raw wrapped or direct GDFlix links."""
+    """Broadened scraper engine to capture layout designs (plain numbered buttons, sub-episodes, etc)."""
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
     resolved_endpoints = []
     try:
@@ -190,11 +189,21 @@ def extract_gdflix_from_toonworld(tw_url: str) -> list:
         
         for anchor in soup.find_all("a", href=True):
             href = anchor["href"].strip()
-            if not href or any(x in href for x in ["javascript:", "#", "telegram.me", "twitter.com"]):
+            text = anchor.get_text(strip=True).upper()
+            
+            if not href or any(x in href.lower() for x in [
+                "javascript:", "#", "telegram.me", "telegram.org", "t.me", 
+                "twitter.com", "facebook.com", "/category/", "/tag/", 
+                "contact-us", "dmca", "privacy-policy", "wp-content"
+            ]):
                 continue
-            if "/links/" in href or "gdflix.dev" in href.lower() or any(x in href.lower() for x in ["redirect", "download"]):
+                
+            if any(x in text for x in ["DOWNLOAD", "GD", "DRIVE", "LINK", "MIRROR", "EPISODE", "SERVER", "CLICK"]) or \
+               any(x in href.lower() for x in ["/links/", "/episode/", "gdflix", "redirect", "go.", "target", "link"]) or \
+               text.isdigit():
+                
                 unwrapped = unwrap_url(urljoin(tw_url, href))
-                if unwrapped not in resolved_endpoints and ("links" in unwrapped.lower() or "gdflix" in unwrapped.lower()):
+                if unwrapped not in resolved_endpoints:
                     resolved_endpoints.append(unwrapped)
     except: pass
     return resolved_endpoints
@@ -284,8 +293,12 @@ def scrape_gdflix(url: str) -> dict:
             for label, raw_target in links.items():
                 redirected_links[label] = resolve_redirect_url(raw_target, session)
 
+            if not redirected_links:
+                redirected_links["Direct Link"] = url
+
             return {"file_name": file_name, "links": redirected_links}
-        except: return None
+        except: 
+            return {"file_name": file_name, "links": {"Direct Link": url}}
 
 def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
     if not scraped_data or not scraped_data.get("links"): return ""
@@ -409,53 +422,55 @@ async def master_processing_node(client: Client, message: Message):
     animation_task = asyncio.create_task(progress_text_animator(status_msg, stop_signal))
 
     compiled_blocks = []
-    
-    for url_node in urls:
+
+    async def worker(url_node):
         url_lower = url_node.lower()
         
-        # 1. Tollyflix Domain Workflow
+        # 1. Tollyflix Domain Configuration
         if any(d in url_lower for d in ["tollyflix.", "tollyflix.one", "tollyflix.com"]):
             inner_urls = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
             if not inner_urls:
                 compiled_blocks.append(f"❌ <b>Failed to scrape links from Tollyflix:</b> <code>{clean_url(url_node)}</code>")
             elif is_tf_cmd:
-                # Premium Mode: Scrape + Bypass
                 for inner_url in inner_urls:
                     unwrapped_inner = unwrap_url(inner_url)
                     data = await asyncio.to_thread(scrape_gdflix, unwrapped_inner)
                     formatted = format_scraper_output(data, unwrapped_inner)
                     if formatted: compiled_blocks.append(formatted)
             else:
-                # Direct Scrape Mode: Just return the raw GDFlix destination links
                 lines = [f"📂 <b>Scraped GDFlix Targets:</b>\n"]
                 for inner_url in inner_urls:
                     lines.append(f"🔗 <code>{clean_url(unwrap_url(inner_url))}</code>")
                 compiled_blocks.append("\n".join(lines))
 
-        # 2. Toonworld4all Domain Workflow
+        # 2. Toonworld4all Domain Configuration
         elif "toonworld4all" in url_lower:
             inner_urls = await asyncio.to_thread(extract_gdflix_from_toonworld, url_node)
             if not inner_urls:
                 compiled_blocks.append(f"❌ <b>Failed to scrape links from Toonworld4all:</b> <code>{clean_url(url_node)}</code>")
             else:
-                # Scrape Mode: Output raw target links
-                lines = [f"📂 <b>Scraped GDFlix Targets:</b>\n"]
+                lines = [f"📂 <b>Scraped targets from Toonworld4all:</b>\n"]
                 for inner_url in inner_urls:
                     lines.append(f"🔗 <code>{clean_url(inner_url)}</code>")
                 compiled_blocks.append("\n".join(lines))
 
-        # 3. Direct GDFlix Domain Workflow
+        # 3. Direct GDFlix Domain Configuration
         elif any(x in url_lower for x in ["gdflix", "goflix.sbs", "multiup"]):
             data = await asyncio.to_thread(scrape_gdflix, url_node)
             formatted = format_scraper_output(data, url_node)
             if formatted: compiled_blocks.append(formatted)
 
-    stop_signal.set()
-    animation_task.cancel()
-    await asyncio.gather(animation_task, return_exceptions=True)
+    try:
+        await asyncio.gather(*[worker(url) for url in urls])
+    finally:
+        stop_signal.set()
+        animation_task.cancel()
+        await asyncio.gather(animation_task, return_exceptions=True)
 
+    if not client.is_connected: return
     if not compiled_blocks:
-        await status_msg.edit_text("❌ <b>Error: No supported domains or destinations found.</b>")
+        try: await status_msg.edit_text("❌ <b>Error: Failed to resolve target destinations.</b>", parse_mode=ParseMode.HTML)
+        except: pass
         return
 
     await status_msg.delete()
