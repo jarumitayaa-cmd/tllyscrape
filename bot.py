@@ -9,7 +9,6 @@ import cloudscraper
 from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
-from lxml import etree
 from pyrogram import Client, filters
 from pyrogram.types import Message
 
