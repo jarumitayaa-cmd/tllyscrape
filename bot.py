@@ -83,7 +83,7 @@ def format_download_link(label: str, url: str) -> str:
         "Cloud Download": "☁️", "Pixeldrain DL": "📦", "Telegram Generate": "✈️",
         "Gofile / Multiup": "🔄", "Direct Server": "💾", "FSL Server": "🔹",
         "ZipDisk Server": "💿", "PixelServer": "🖼️", "Buzz Server": "🐝",
-        "Telegram File": "📱", "Direct File": "📎",
+        "Telegram File": "📱", "Direct File": "📎", "Download Mirror": "📥"
     }
     emoji = emoji_map.get(label, "📎")
     return f"{emoji} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
@@ -147,44 +147,72 @@ def scrape_gdflix(url: str) -> dict:
     headers = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9", "Upgrade-Insecure-Requests": "1"}
     links, fastcloud_url, file_name = {}, None, "Media File"
 
-    with requests.Session(impersonate="chrome120") as session:
-        session.headers.update(headers)
-        if proxies: session.proxies = proxies
-        try:
-            response = session.get(url, timeout=12)
-            if response.status_code != 200: return None
-            soup = BeautifulSoup(response.text, "html.parser")
+    # Engine 1: Cloudscraper (Bypasses Cloudflare Javascript/IUAM challenges safely)
+    scraper = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "windows", "desktop": True})
+    if proxies: scraper.proxies = proxies
+    
+    html_content = ""
+    try:
+        response = scraper.get(url, headers=headers, timeout=12)
+        if response.status_code == 200:
+            html_content = response.text
+    except:
+        pass
 
-            for element in soup.find_all(string=NAME_FIELD_MATCH):
-                text_content = element.strip()
-                if ":" in text_content:
-                    parsed_name = text_content.split(":", 1)[1].strip()
-                    if parsed_name and parsed_name.lower() != "file information":
-                        file_name = parsed_name
-                        break
-            if file_name == "Media File":
-                for tag in soup.find_all(["p", "div", "li", "span", "td"]):
-                    text = tag.get_text(strip=True)
-                    if text.upper().startswith("NAME :") or text.upper().startswith("NAME:"):
-                        file_name = text.split(":", 1)[1].strip()
-                        break
-            if file_name == "Media File" and soup.title:
-                file_name = TITLE_CLEAN_MATCH.sub('', soup.title.get_text(strip=True)).strip(" -|")
+    # Engine 2 Fallback: curl_cffi TLS impersonation
+    if not html_content:
+        with requests.Session(impersonate="chrome120") as session:
+            session.headers.update(headers)
+            if proxies: session.proxies = proxies
+            try:
+                response = session.get(url, timeout=12)
+                if response.status_code == 200:
+                    html_content = response.text
+            except:
+                return None
 
-            for anchor in soup.find_all("a", href=True):
-                href = urljoin(url, anchor["href"])
-                text = anchor.get_text(strip=True).upper()
-                if not anchor["href"] or anchor["href"].startswith("#") or "javascript" in anchor["href"]: continue
-                if "INSTANT DL" in text: links["Instant DL"] = href
-                elif "CLOUD DOWNLOAD" in text: links["Cloud Download"] = href
-                elif "PIXELDRAIN" in text: links["Pixeldrain DL"] = href
-                elif "TELEGRAM" in text: links["Telegram Generate"] = href
-                elif "GOFILE" in text or "MULTIUP" in text: links["Gofile / Multiup"] = href
-                elif "DIRECT SERVER" in text: links["Direct Server"] = href
-                elif "FAST CLOUD" in text or "ZIPDISK" in text: fastcloud_url = href
+    if not html_content:
+        return None
 
-            if fastcloud_url:
-                fc_res = session.get(fastcloud_url, timeout=10)
+    try:
+        soup = BeautifulSoup(html_content, "html.parser")
+
+        for element in soup.find_all(string=NAME_FIELD_MATCH):
+            text_content = element.strip()
+            if ":" in text_content:
+                parsed_name = text_content.split(":", 1)[1].strip()
+                if parsed_name and parsed_name.lower() != "file information":
+                    file_name = parsed_name
+                    break
+        if file_name == "Media File":
+            for tag in soup.find_all(["p", "div", "li", "span", "td"]):
+                text = tag.get_text(strip=True)
+                if text.upper().startswith("NAME :") or text.upper().startswith("NAME:"):
+                    file_name = text.split(":", 1)[1].strip()
+                    break
+        if file_name == "Media File" and soup.title:
+            file_name = TITLE_CLEAN_MATCH.sub('', soup.title.get_text(strip=True)).strip(" -|")
+
+        for anchor in soup.find_all("a", href=True):
+            href = urljoin(url, anchor["href"])
+            text = anchor.get_text(strip=True).upper()
+            if not anchor["href"] or anchor["href"].startswith("#") or "javascript" in anchor["href"]: continue
+            
+            # Robust flexible substring matching to withstand text variations
+            if "INSTANT" in text: links["Instant DL"] = href
+            elif "CLOUD" in text or "DRIVE" in text: links["Cloud Download"] = href
+            elif "PIXELDRAIN" in text: links["Pixeldrain DL"] = href
+            elif "TELEGRAM" in text: links["Telegram Generate"] = href
+            elif "GOFILE" in text or "MULTIUP" in text: links["Gofile / Multiup"] = href
+            elif "DIRECT SERVER" in text or "DIRECT LINK" in text: links["Direct Server"] = href
+            elif "FAST CLOUD" in text or "ZIPDISK" in text or "FASTCLOUD" in text: fastcloud_url = href
+            elif "DOWNLOAD" in text or "MIRROR" in text:
+                if "Download Mirror" not in links: links["Download Mirror"] = href
+
+        if fastcloud_url:
+            # Reuses scraper session to hold cloudflare clearance tokens
+            try:
+                fc_res = scraper.get(fastcloud_url, timeout=10)
                 if fc_res.status_code == 200:
                     fc_soup = BeautifulSoup(fc_res.text, "html.parser")
                     greens, reds, neutrals = [], [], []
@@ -203,13 +231,15 @@ def scrape_gdflix(url: str) -> dict:
                     elif neutrals: links["Index Link"] = neutrals[0]
                     if reds: links["Quick Link"] = reds[0]
                     elif len(neutrals) > 1: links["Quick Link"] = neutrals[1]
-            return {"file_name": file_name, "links": links}
-        except: return None
+            except: pass
+            
+        return {"file_name": file_name, "links": links}
+    except: return None
 
 def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
     if not scraped_data or not scraped_data.get("links"): return ""
     lines = [format_original_link(bypassed_url), "", "📁 <b>File Information</b>", format_file_name(scraped_data.get("file_name", "Media File")), "", format_mirror_header(len(scraped_data.get("links", {}))), ""]
-    priority = ["Instant DL", "Index Link", "Quick Link"]
+    priority = ["Instant DL", "Index Link", "Quick Link", "Download Mirror"]
     for key in priority:
         if key in scraped_data["links"]: lines.append(format_download_link(key, scraped_data["links"][key]))
     for label, target_url in scraped_data["links"].items():
@@ -374,7 +404,6 @@ async def master_processing_node(client: Client, message: Message):
             if not inner_urls:
                 result_text = f"❌ <b>Failed to parse any GDLinks from:</b> <code>{clean_url(url_node)}</code>"
             elif is_tf_cmd:
-                # Premium Mode (/tf): Scrapes Tollyflix link, extracts GDFlix, then automatically bypasses GDFlix mirrors
                 sub_results = []
                 for inner_url in inner_urls:
                     if "gdflix.dev" in inner_url.lower():
@@ -385,7 +414,6 @@ async def master_processing_node(client: Client, message: Message):
                         sub_results.append(f"🔗 <b>Original:</b> <code>{clean_url(inner_url)}</code>\n\n🔹 <code>{clean_url(inner_url)}</code>")
                 result_text = "\n\n====================\n\n".join(sub_results) if sub_results else None
             else:
-                # Direct Tollyflix Paste: Only outputs raw extracted GDFlix links
                 lines = [f"🎬 <b>{html.escape(movie_title)}</b>", "", "📂 <b>Extracted Raw GDLinks:</b>"]
                 for i_url in inner_urls: 
                     lines.append(f"🔹 <code>{clean_url(i_url)}</code>")
