@@ -85,17 +85,14 @@ def extract_gdflix_from_tollyflix(tolly_url: str) -> list:
 
 
 # ----------------------------------------------------
-# 2. GDFLIX DEEP SCRAPER ENGINE
+# 2. GDFLIX DEEP SCRAPER ENGINE (NO PROXY)
 # ----------------------------------------------------
 def scrape_gdflix(url: str) -> dict:
     """
     Scrapes a single GDFlix landing page, follows inner FastCloud mirrors,
     and returns a structured dictionary containing the file name and all active links.
     """
-    raw_proxy = os.getenv("SCRAPER_PROXY", "http://sskgzdzv:tcvn7pc17fn4@31.59.20.176:6754").strip()
-    proxy_url = raw_proxy.replace("socks5://", "socks5h://") if raw_proxy.startswith("socks5://") else raw_proxy
-    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
-
+    # Proxy configurations removed entirely to route via native cloud connection.
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
@@ -109,8 +106,6 @@ def scrape_gdflix(url: str) -> dict:
 
     with requests.Session(impersonate="chrome120") as session:
         session.headers.update(headers)
-        if proxies:
-            session.proxies = proxies
 
         try:
             response = session.get(url, timeout=15)
@@ -234,22 +229,21 @@ def format_scraper_output(scraped_data: dict, source_url: str) -> str:
 
 
 # ----------------------------------------------------
-# 4. UNIFIED HIGH-PRIORITY HANDLER
+# 4. UNIFIED HIGH-PRIORITY MULTI-MODE HANDLER
 # ----------------------------------------------------
 @Client.on_message(
     (filters.command(["scrape", "scrap", "gd", "gdflix", "gdhelp"]) | filters.text) & 
-    (filters.private | filters.group), 
-    group=-1
+    (filters.private | filters.group)
 )
 async def unified_master_handler(client: Client, message: Message):
-    # Short circuit for help command
+    # Short circuit for help commands
     if message.command and "gdhelp" in message.command:
         help_text = (
             "📚 <b>Master Link Extractor Core Help Menu</b>\n\n"
             "<b>Supported Commands:</b>\n"
             "• <code>/gd</code> or <code>/gdflix</code> - Parse GDFlix pages\n"
             "• <code>/scrape</code> - Unified Scraper tool\n\n"
-            "💡 <b>Pro-Tip:</b> You don't need commands in Private Chats! Just paste Tollyflix or GDFlix links directly."
+            "💡 <b>Pro-Tip:</b> You don't need commands in Private Chats! Just paste the links directly."
         )
         await message.reply_text(help_text, parse_mode=ParseMode.HTML)
         return
@@ -292,8 +286,8 @@ async def unified_master_handler(client: Client, message: Message):
                         formatted = format_scraper_output(data, inner_url)
                         if formatted: compiled_blocks.append(formatted)
 
-            # Route 2: Standard Direct GDFlix Links
-            elif "gdflix" in url_lower:
+            # Route 2: Standard Direct GDFlix Links / Fallback Route
+            else:
                 data = await asyncio.to_thread(scrape_gdflix, url_node)
                 formatted = format_scraper_output(data, url_node)
                 if formatted: compiled_blocks.append(formatted)
@@ -329,3 +323,34 @@ async def unified_master_handler(client: Client, message: Message):
                 await status_msg.edit_text(chunks[0], disable_web_page_preview=True, parse_mode=ParseMode.HTML)
     except:
         pass
+
+
+# ----------------------------------------------------
+# 5. EXECUTION & INITIALIZATION SYSTEM (RAILWAY ENV)
+# ----------------------------------------------------
+if __name__ == "__main__":
+    # Fetch configurations directly from Railway environment variables map
+    API_ID = os.getenv("YOUR_API_ID")
+    API_HASH = os.getenv("YOUR_API_HASH")
+    BOT_TOKEN = os.getenv("YOUR_BOT_TOKEN")
+
+    # Validate that Railway configurations are populated properly
+    if not all([API_ID, API_HASH, BOT_TOKEN]):
+        raise ValueError(
+            "CRITICAL CONFIG ERROR: Ensure 'YOUR_API_ID', 'YOUR_API_HASH', and "
+            "'YOUR_BOT_TOKEN' are completely mapped inside Railway environment panel settings!"
+        )
+
+    app = Client(
+        "tolly_gd_scraper_bot",
+        api_id=int(API_ID),  # API ID must be integer format
+        api_hash=API_HASH,
+        bot_token=BOT_TOKEN
+    )
+    
+    print("----------------------------------------")
+    print("🚀 Extraction Core Engine Initialized on Railway!")
+    print("🤖 Listening for Tollyflix & GDFlix targets...")
+    print("----------------------------------------")
+    
+    app.run()
