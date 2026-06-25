@@ -1,5 +1,5 @@
-cloudscraper
-curl-cffi
-beautifulsoup4
 pyrogram
-TgCrypto
+tgcrypto
+cloudscraper
+curl_cffi
+beautifulsoup4
