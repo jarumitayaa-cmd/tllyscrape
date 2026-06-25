@@ -2,7 +2,6 @@ import os
 import re
 import asyncio
 import html
-import time
 import cloudscraper
 from curl_cffi import requests
 from bs4 import BeautifulSoup
@@ -92,7 +91,6 @@ def scrape_gdflix(url: str) -> dict:
     Scrapes a single GDFlix landing page, follows inner FastCloud mirrors,
     and returns a structured dictionary containing the file name and all active links.
     """
-    # Proxy configurations removed entirely to route via native cloud connection.
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
@@ -149,8 +147,6 @@ def scrape_gdflix(url: str) -> dict:
                     links["Pixeldrain DL"] = href
                 elif "TELEGRAM" in text:
                     links["Telegram Generate"] = href
-                elif "GOFILE" in text or "MULTIUP" in text:
-                    links["Gofile / Multiup"] = href
                 elif "DIRECT SERVER" in text:
                     links["Direct Server"] = href
                 elif "FAST CLOUD" in text or "ZIPDISK" in text:
@@ -219,7 +215,7 @@ def format_scraper_output(scraped_data: dict, source_url: str) -> str:
     if "Index Link" in links: lines.append(f"💎 <b>Index Link</b> : <a href=\"{clean_url(links['Index Link'])}\">Link</a>")
     if "Quick Link" in links: lines.append(f"🚀 <b>Quick Link</b> : <a href=\"{clean_url(links['Quick Link'])}\">Link</a>")
     
-    emojis = {"Instant DL": "📥", "Cloud Download": "☁️", "Pixeldrain DL": "🌀", "Telegram Generate": "🤖", "Gofile / Multiup": "📂", "Direct Server": "🌐"}
+    emojis = {"Instant DL": "📥", "Cloud Download": "☁️", "Pixeldrain DL": "🌀", "Telegram Generate": "🤖", "Direct Server": "🌐"}
     for label, target_url in links.items():
         if label not in ["Index Link", "Quick Link"]:
             emoji = emojis.get(label, "🔗")
@@ -329,28 +325,27 @@ async def unified_master_handler(client: Client, message: Message):
 # 5. EXECUTION & INITIALIZATION SYSTEM (RAILWAY ENV)
 # ----------------------------------------------------
 if __name__ == "__main__":
-    # Fetch configurations directly from Railway environment variables map
-    API_ID = os.getenv("YOUR_API_ID")
-    API_HASH = os.getenv("YOUR_API_HASH")
-    BOT_TOKEN = os.getenv("YOUR_BOT_TOKEN")
+    # Pull variables matching your Railway environment configuration exactly
+    API_ID = os.getenv("API_ID")
+    API_HASH = os.getenv("API_HASH")
+    BOT_TOKEN = os.getenv("BOT_TOKEN")
 
-    # Validate that Railway configurations are populated properly
+    # Double check that variables are present
     if not all([API_ID, API_HASH, BOT_TOKEN]):
         raise ValueError(
-            "CRITICAL CONFIG ERROR: Ensure 'YOUR_API_ID', 'YOUR_API_HASH', and "
-            "'YOUR_BOT_TOKEN' are completely mapped inside Railway environment panel settings!"
+            "CRITICAL CONFIG ERROR: Missing keys! Ensure API_ID, API_HASH, and "
+            "BOT_TOKEN are fully saved inside your Railway dashboard variables panel!"
         )
 
     app = Client(
         "tolly_gd_scraper_bot",
-        api_id=int(API_ID),  # API ID must be integer format
+        api_id=int(API_ID),  # String to Integer type cast
         api_hash=API_HASH,
         bot_token=BOT_TOKEN
     )
     
     print("----------------------------------------")
-    print("🚀 Extraction Core Engine Initialized on Railway!")
-    print("🤖 Listening for Tollyflix & GDFlix targets...")
+    print("🚀 Tollyflix & GDFlix Bypass Core Online!")
     print("----------------------------------------")
     
     app.run()
