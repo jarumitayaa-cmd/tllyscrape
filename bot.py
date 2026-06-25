@@ -3,7 +3,6 @@ import re
 import asyncio
 import sys
 import html
-import time
 import urllib.parse
 import cloudscraper
 from curl_cffi import requests as cffi_requests
@@ -13,21 +12,20 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 
 # ============================================
-# CONFIGURATION & SECURITY CONSTANTS
+# CONFIGURATION
 # ============================================
-BOT_TOKEN   = os.getenv("BOT_TOKEN")
-API_ID      = int(os.getenv("API_ID", "0"))
-API_HASH    = os.getenv("API_HASH")
-
-ADMIN_IDS   = {2126626977, 1856765089}
+BOT_TOKEN    = os.getenv("BOT_TOKEN")
+API_ID       = int(os.getenv("API_ID", "0"))
+API_HASH     = os.getenv("API_HASH")
+ADMIN_IDS    = {2126626977, 1856765089}
 LOG_GROUP_ID = -1003846600411
-DELETE_DELAY = 300  # 5 minutes
+DELETE_DELAY = 300
 
-USERS_FILE  = "users.txt"
-BANNED_FILE = "banned.txt"
+USERS_FILE   = "users.txt"
+BANNED_FILE  = "banned.txt"
 
 # ============================================
-# COMPILED REGULAR EXPRESSIONS
+# REGEX PATTERNS
 # ============================================
 GDFLIX_STRATEGY_A = re.compile(r"url=(https?://[^\s\"'&>]*gdflix[^\s\"'&>]*)")
 GDFLIX_STRATEGY_B = re.compile(r'(?i)[?&]url=(https?://[^&"\'\\s>]+)')
@@ -36,407 +34,338 @@ GDFLIX_RAW_MATCH  = re.compile(r"(https?://[^\s\"'>#]*gdflix[^\s\"'>#]*/file/[^\
 NAME_FIELD_MATCH  = re.compile(r'(?i)\bName\s*:\s*')
 TITLE_CLEAN_MATCH = re.compile(r'(?i)\s*[-|]\s*(gdflix|download|watch online).*$')
 
-# ============================================
-# PERSISTENT STORAGE HELPERS
-# ============================================
-def load_ids(file_path):
-    if not os.path.exists(file_path):
-        return set()
-    with open(file_path, "r") as f:
-        return {int(line.strip()) for line in f if line.strip().isdigit()}
-
-def save_id(file_path, user_id):
-    ids = load_ids(file_path)
-    if user_id not in ids:
-        with open(file_path, "a") as f:
-            f.write(f"{user_id}\n")
-
-def remove_id(file_path, user_id):
-    ids = load_ids(file_path)
-    if user_id in ids:
-        ids.remove(user_id)
-        with open(file_path, "w") as f:
-            for uid in ids:
-                f.write(f"{uid}\n")
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
 # ============================================
-# HTML FORMATTING UTILITIES
+# STORAGE HELPERS
 # ============================================
-def clean_url(url: str) -> str:
-    if not url:
-        return ""
-    return url.strip().replace(" ", "%20").replace('"', '%22').replace('<', '%3C').replace('>', '%3E')
+def load_ids(fp):
+    if not os.path.exists(fp): return set()
+    with open(fp) as f: return {int(l.strip()) for l in f if l.strip().isdigit()}
 
-def format_original_link(url: str) -> str:
-    return f"🔗 <b>Original Link:</b> <code>{clean_url(url)}</code>"
+def save_id(fp, uid):
+    if uid not in load_ids(fp):
+        with open(fp, "a") as f: f.write(f"{uid}\n")
 
-def format_file_name(name: str) -> str:
-    return f"📄 <b>File:</b> <code>{html.escape(name)}</code>"
+def remove_id(fp, uid):
+    ids = load_ids(fp) - {uid}
+    with open(fp, "w") as f: [f.write(f"{i}\n") for i in ids]
 
-def format_mirror_header(count: int) -> str:
-    return f"📥 <b>Available Download Mirrors ({count}):</b>"
+# ============================================
+# FORMAT HELPERS
+# ============================================
+def clean_url(u):
+    return (u or "").strip().replace(" ","%20").replace('"','%22').replace('<','%3C').replace('>','%3E')
 
-def format_download_link(label: str, url: str) -> str:
-    emoji_map = {
-        "⚡ Direct DL":       "⚡",
-        "Instant DL":         "⚡",
-        "Direct DL":          "⚡",
-        "Index Link":         "📑",
-        "Quick Link":         "🚀",
-        "Cloud Download":     "☁️",
-        "Pixeldrain DL":      "📦",
-        "Telegram Generate":  "✈️",
-        "Gofile / Multiup":   "🔄",
-        "Direct Server":      "💾",
-        "FSL Server":         "🔹",
-        "ZipDisk Server":     "💿",
-        "PixelServer":        "🖼️",
-        "Buzz Server":        "🐝",
-        "Telegram File":      "📱",
-        "Direct File":        "📎",
-        "Download Mirror":    "📥",
-    }
-    emoji = emoji_map.get(label, "📎")
-    return f"{emoji} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
+def fmt_orig(u):   return f"🔗 <b>Original Link:</b> <code>{clean_url(u)}</code>"
+def fmt_fname(n):  return f"📄 <b>File:</b> <code>{html.escape(n)}</code>"
+def fmt_header(c): return f"📥 <b>Download Mirrors ({c}):</b>"
+
+def fmt_link(label, url):
+    em = {"Direct DL":"⚡","Instant DL":"⚡","Index Link":"📑","Quick Link":"🚀",
+          "Cloud Download":"☁️","Pixeldrain DL":"📦","Telegram Generate":"✈️",
+          "Gofile / Multiup":"🔄","Direct Server":"💾","FSL Server":"🔹",
+          "ZipDisk Server":"💿","PixelServer":"🖼️","Download Mirror":"📥"}
+    return f"{em.get(label,'📎')} {html.escape(label)}: <a href=\"{clean_url(url)}\">Link</a>"
+
+# ============================================
+# PROXY + SESSION FACTORY
+# ============================================
+def get_proxies():
+    raw = os.getenv("SCRAPER_PROXY", "").strip()
+    if not raw: return None
+    # socks5:// → socks5h:// so DNS resolves through proxy too
+    if raw.startswith("socks5://"):
+        raw = "socks5h://" + raw[9:]
+    return {"http": raw, "https": raw}
+
+def make_cloudscraper(proxies=None):
+    s = cloudscraper.create_scraper(
+        browser={"browser": "chrome", "platform": "windows", "desktop": True}
+    )
+    if proxies:
+        s.proxies.update(proxies)
+    return s
+
+def make_cffi_session(proxies=None):
+    s = cffi_requests.Session(impersonate="chrome124")
+    s.headers.update({"User-Agent": UA})
+    if proxies:
+        # curl_cffi uses proxy= (single string) not proxies dict
+        s.proxies = proxies
+    return s
 
 # ============================================
 # GDFLIX BYPASS ENGINE
 # ============================================
 
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-
-def _make_scraper():
-    return cloudscraper.create_scraper(
-        browser={"browser": "chrome", "platform": "windows", "desktop": True}
-    )
-
-def _fetch_page(url: str):
+def _fetch_gdflix_page(url: str):
     """
-    Returns (html_text, response, session) or (None, None, None).
-    Tries cloudscraper first, falls back to curl_cffi.
+    Fetch GDFlix page. Returns (html_text, response, session_obj, engine_name).
+    Tries cloudscraper with proxy → cffi with proxy → cloudscraper without proxy.
     """
-    raw_proxy = os.getenv("SCRAPER_PROXY", "").strip()
-    proxy_url = raw_proxy.replace("socks5://", "socks5h://") if raw_proxy.startswith("socks5://") else raw_proxy
-    proxies   = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+    proxies = get_proxies()
 
-    # ── Engine 1: cloudscraper ──────────────────────────────────────────────
-    try:
-        s = _make_scraper()
-        if proxies:
-            s.proxies = proxies
-        r = s.get(url, timeout=15, allow_redirects=True)
-        if r.status_code == 200 and len(r.text) > 200:
-            return r.text, r, s
-    except Exception:
-        pass
+    attempts = []
+    if proxies:
+        attempts.append(("cloudscraper_proxy", proxies))
+        attempts.append(("cffi_proxy", proxies))
+    attempts.append(("cloudscraper_noproxy", None))
+    attempts.append(("cffi_noproxy", None))
 
-    # ── Engine 2: curl_cffi ─────────────────────────────────────────────────
-    try:
-        s = cffi_requests.Session(impersonate="chrome124")
-        s.headers.update({"User-Agent": UA})
-        if proxies:
-            s.proxies = proxies
-        r = s.get(url, timeout=15, allow_redirects=True)
-        if r.status_code == 200 and len(r.text) > 200:
-            return r.text, r, s
-    except Exception:
-        pass
-
-    return None, None, None
-
-
-def _instant_dl_bypass(inst_url: str, session) -> str:
-    """
-    Bypass the Instant DL button:
-      GET instant-dl page → extract ?keys= param → POST to CDN /api → return json['url']
-    """
-    try:
-        r = session.get(inst_url, headers={"User-Agent": UA, "Referer": inst_url}, timeout=12, allow_redirects=True)
-        if r.status_code != 200:
-            return ""
-
-        # The CDN API URL is embedded in the page or in the redirect chain
-        # Pattern: href like https://xtrocdn.zencloud.lol/api  or similar
-        cdn_api_re = re.search(
-            r'(https?://[a-z0-9.\-]+/api)["\s]',
-            r.text
-        )
-        # Also check query string for ?keys=
-        parsed = urlparse(r.url)
-        qs     = urllib.parse.parse_qs(parsed.query)
-        key    = (qs.get("keys") or qs.get("key") or [None])[0]
-
-        if not key:
-            key_m = re.search(r'["\']keys["\']\s*[,:]?\s*["\']([^"\']{6,})["\']', r.text)
-            if key_m:
-                key = key_m.group(1)
-
-        if key:
-            # Determine CDN endpoint
-            cdn_base = "https://xtrocdn.zencloud.lol/api"
-            if cdn_api_re:
-                cdn_base = cdn_api_re.group(1)
-            post_r = session.post(cdn_base, data={"keys": key},
-                                  headers={"User-Agent": UA, "Referer": inst_url},
-                                  timeout=10)
-            data = post_r.json()
-            return data.get("url") or data.get("link") or ""
-
-        # Fallback: maybe the page itself IS the CDN endpoint that returns JSON
+    for engine, px in attempts:
         try:
-            data = r.json()
-            return data.get("url") or data.get("link") or ""
-        except Exception:
-            pass
+            if engine.startswith("cloudscraper"):
+                s = make_cloudscraper(px)
+                r = s.get(url, timeout=20, allow_redirects=True)
+            else:
+                s = make_cffi_session(px)
+                r = s.get(url, timeout=20, allow_redirects=True)
 
+            if r.status_code == 200 and len(r.text) > 300:
+                return r.text, r, s, engine
+        except Exception:
+            continue
+
+    return None, None, None, None
+
+
+def _extract_key(html_text: str):
+    """Extract the hidden bypass key from GDFlix page JS."""
+    patterns = [
+        r'"key"\s*,\s*"([^"]{6,})"',            # JS array:  "key", "VALUE"
+        r"'key'\s*,\s*'([^']{6,})'",             # JS array single-quote
+        r'var\s+key\s*=\s*["\']([^"\']{6,})["\']',  # var key = "VALUE"
+        r'const\s+key\s*=\s*["\']([^"\']{6,})["\']',
+        r'let\s+key\s*=\s*["\']([^"\']{6,})["\']',
+        r'name=["\']key["\']\s+value=["\']([^"\']{6,})["\']',  # hidden input
+        r'value=["\']([^"\']{20,})["\'][^>]*name=["\']key["\']',
+    ]
+    for pat in patterns:
+        m = re.search(pat, html_text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _do_direct_post(page_url: str, key: str, cookies, session) -> str:
+    """POST action=direct multipart form → get redirect URL from JSON."""
+    boundary = "----WebKitFormBoundaryi3pOrWU7hGYfwwL4"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="action"\r\n\r\ndirect\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="key"\r\n\r\n{key}\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="action_token"\r\n\r\n\r\n'
+        f"--{boundary}--\r\n"
+    )
+    parsed = urlparse(page_url)
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "User-Agent":   UA,
+        "x-token":      parsed.hostname,
+        "Referer":      page_url,
+        "Origin":       f"{parsed.scheme}://{parsed.hostname}",
+        "Accept":       "application/json, text/javascript, */*; q=0.01",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    r = session.post(page_url, data=body, headers=headers, cookies=cookies, timeout=15)
+    try:
+        j = r.json()
+        return j.get("url") or j.get("link") or ""
+    except Exception:
+        return ""
+
+
+def _follow_to_worker(redirect_url: str, referer: str, session) -> str:
+    """Follow the redirect URL and extract the final worker_url / media link."""
+    try:
+        r = session.get(redirect_url, headers={"User-Agent": UA, "Referer": referer}, timeout=15)
+        # Returned a binary file directly
+        ct = r.headers.get("Content-Type", "")
+        if any(x in ct for x in ["video/", "octet-stream", "zip", "rar"]):
+            return r.url
+        # JS variable:  let/var/const worker_url = 'URL'
+        m = re.search(r"""(?:let|var|const)\s+worker_url\s*=\s*['"]([^'"]+)['"]""", r.text)
+        if m: return m.group(1)
+        # Any media file URL
+        m = re.search(r"(https?://[^\s<\"']+\.(?:mkv|mp4|avi|zip|rar|7z)[^\s<\"']*)", r.text)
+        if m: return m.group(1)
     except Exception:
         pass
     return ""
 
 
-def _direct_dl_bypass(page_url: str, page_html: str, page_resp, session) -> str:
+def _instant_dl_bypass(inst_url: str, session) -> str:
     """
-    Bypass the 'Direct Download' button (action=direct multipart POST).
-    Extracts hidden `key` from page JS, POSTs with correct headers,
-    follows the response URL, extracts worker_url.
+    Instant DL flow:
+      GET instant page → find CDN /api endpoint + key → POST → return direct URL
     """
     try:
-        # ── Step 1: check button exists ─────────────────────────────────────
-        tree = etree.HTML(page_html.encode())
-        has_drc = bool(tree.xpath("//button[@id='drc']")) if tree is not None else False
-        # Also accept if the page simply has the key (some GDFlix variants skip the button check)
-
-        # ── Step 2: extract key ─────────────────────────────────────────────
-        key = None
-        # Primary: JS array format   "key", "VALUE"
-        m = re.search(r'"key"\s*,\s*"([^"]+)"', page_html)
-        if m:
-            key = m.group(1)
-        # Secondary: var key = "VALUE"
-        if not key:
-            m = re.search(r"var\s+key\s*=\s*['\"]([^'\"]{6,})['\"]", page_html)
-            if m:
-                key = m.group(1)
-        # Tertiary: hidden input
-        if not key:
-            m = re.search(r'name=["\']key["\']\s+value=["\']([^"\']{6,})["\']', page_html)
-            if m:
-                key = m.group(1)
-
-        if not key:
+        r = session.get(inst_url, headers={"User-Agent": UA, "Referer": inst_url},
+                        timeout=15, allow_redirects=True)
+        if r.status_code != 200:
             return ""
 
-        parsed = urlparse(page_url)
-        host   = parsed.hostname
+        # Key from URL query string
+        qs  = urllib.parse.parse_qs(urlparse(r.url).query)
+        key = (qs.get("keys") or qs.get("key") or [None])[0]
 
-        # ── Step 3: POST action=direct ──────────────────────────────────────
-        boundary = "----WebKitFormBoundaryi3pOrWU7hGYfwwL4"
-        body = (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="action"\r\n\r\ndirect\r\n'
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="key"\r\n\r\n{key}\r\n'
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="action_token"\r\n\r\n\r\n'
-            f"--{boundary}--\r\n"
-        )
-        post_headers = {
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "User-Agent":   UA,
-            "x-token":      host,
-            "Referer":      page_url,
-            "Origin":       f"{parsed.scheme}://{host}",
-        }
+        # Key from page JS
+        if not key:
+            m = re.search(r'["\']keys["\']\s*[,:]?\s*["\']([^"\']{6,})["\']', r.text)
+            if m: key = m.group(1)
 
-        cookies = page_resp.cookies if page_resp else {}
-        post_r  = session.post(page_url, headers=post_headers, data=body, cookies=cookies, timeout=15)
+        if key:
+            # Find CDN API endpoint in page source
+            cdn = "https://xtrocdn.zencloud.lol/api"
+            m = re.search(r'(https?://[a-zA-Z0-9.\-]+/api)\b', r.text)
+            if m: cdn = m.group(1)
 
+            pr = session.post(cdn, data={"keys": key},
+                              headers={"User-Agent": UA, "Referer": inst_url}, timeout=10)
+            j  = pr.json()
+            return j.get("url") or j.get("link") or ""
+
+        # Maybe page itself returned JSON
         try:
-            json_data = post_r.json()
+            j = r.json()
+            return j.get("url") or j.get("link") or ""
         except Exception:
-            return ""
-
-        redirect_url = json_data.get("url") or json_data.get("link") or ""
-        if not redirect_url:
-            return ""
-
-        # ── Step 4: follow → worker_url ─────────────────────────────────────
-        worker_r = session.get(redirect_url, headers={"User-Agent": UA, "Referer": page_url}, timeout=12)
-
-        # Direct binary file returned
-        ct = worker_r.headers.get("Content-Type", "")
-        if any(x in ct for x in ["video/", "octet-stream", "application/zip", "application/x-rar"]):
-            return worker_r.url
-
-        # Extract   let worker_url = '...'   or   var worker_url = "..."
-        wm = re.search(r"""(?:let|var|const)\s+worker_url\s*=\s*['"]([^'"]+)['"]""", worker_r.text)
-        if wm:
-            return wm.group(1)
-
-        # Fallback: any direct media link in response
-        mm = re.search(r"(https?://[^\s<\"']+\.(?:mkv|mp4|avi|zip|rar|7z)[^\s<\"']*)", worker_r.text)
-        if mm:
-            return mm.group(1)
-
-        return ""
-
+            pass
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 def scrape_gdflix(url: str) -> dict:
     """
-    Full GDFlix scraper + bypass.
-    Returns {"file_name": str, "links": dict} or None.
+    Main GDFlix scraper. Returns {"file_name": str, "links": dict} or None.
     """
-    html_text, resp, session = _fetch_page(url)
+    html_text, resp, session, engine = _fetch_gdflix_page(url)
     if not html_text:
         return None
 
-    soup      = BeautifulSoup(html_text, "html.parser")
-    file_name = "Media File"
-    links     = {}
+    soup          = BeautifulSoup(html_text, "html.parser")
+    file_name     = "Media File"
+    links         = {}
     fastcloud_url = None
 
-    # ── Extract file name ───────────────────────────────────────────────────
+    # ── File name ────────────────────────────────────────────────────────────
     for el in soup.find_all(string=NAME_FIELD_MATCH):
         raw = el.strip()
         if ":" in raw:
-            candidate = raw.split(":", 1)[1].strip()
-            if candidate and candidate.lower() not in ("file information", ""):
-                file_name = candidate
-                break
+            cand = raw.split(":", 1)[1].strip()
+            if cand and cand.lower() not in ("file information", ""):
+                file_name = cand; break
     if file_name == "Media File":
-        for tag in soup.find_all(["p", "div", "li", "span", "td"]):
+        for tag in soup.find_all(["p","div","li","span","td"]):
             t = tag.get_text(strip=True)
             if re.match(r'(?i)name\s*:', t):
-                file_name = t.split(":", 1)[1].strip()
-                break
+                file_name = t.split(":", 1)[1].strip(); break
     if file_name == "Media File" and soup.title:
         file_name = TITLE_CLEAN_MATCH.sub('', soup.title.get_text(strip=True)).strip(" -|")
 
-    # ── Collect anchor links from landing page ──────────────────────────────
+    # ── Collect all anchor links ──────────────────────────────────────────────
     for a in soup.find_all("a", href=True):
-        raw_href = a["href"].strip()
-        if not raw_href or raw_href.startswith("#") or "javascript" in raw_href.lower():
-            continue
-        href = urljoin(url, raw_href)
+        rh = a["href"].strip()
+        if not rh or rh.startswith("#") or "javascript" in rh.lower(): continue
+        href = urljoin(url, rh)
         text = a.get_text(strip=True).upper()
 
-        if "INSTANT" in text:
-            links["Instant DL"] = href
-        elif "CLOUD" in text or "DRIVE" in text:
-            links.setdefault("Cloud Download", href)
-        elif "PIXELDRAIN" in text:
-            links["Pixeldrain DL"] = href
-        elif "TELEGRAM" in text:
-            links["Telegram Generate"] = href
-        elif "GOFILE" in text or "MULTIUP" in text:
-            links["Gofile / Multiup"] = href
-        elif "DIRECT" in text and "SERVER" in text:
-            links.setdefault("Direct Server", href)
-        elif "FAST CLOUD" in text or "ZIPDISK" in text or "FASTCLOUD" in text or "XFILE" in text:
+        if "INSTANT"  in text:                          links["Instant DL"]       = href
+        elif "PIXELDRAIN" in text:                      links["Pixeldrain DL"]    = href
+        elif "TELEGRAM" in text:                        links["Telegram Generate"]= href
+        elif "GOFILE" in text or "MULTIUP" in text:    links["Gofile / Multiup"] = href
+        elif "CLOUD" in text or "DRIVE" in text:       links.setdefault("Cloud Download", href)
+        elif "DIRECT" in text:                         links.setdefault("Direct Server", href)
+        elif any(x in text for x in ["FAST CLOUD","ZIPDISK","FASTCLOUD","XFILE"]):
             fastcloud_url = href
-        elif "DOWNLOAD" in text or "MIRROR" in text:
-            links.setdefault("Download Mirror", href)
+        elif "DOWNLOAD" in text or "MIRROR" in text:  links.setdefault("Download Mirror", href)
 
-    # ── BYPASS 1: Instant DL → CDN API ─────────────────────────────────────
+    # ── BYPASS A: Instant DL → CDN API ───────────────────────────────────────
     if "Instant DL" in links:
         direct = _instant_dl_bypass(links["Instant DL"], session)
         if direct:
             links["Direct DL"] = direct
 
-    # ── BYPASS 2: action=direct POST → worker_url ───────────────────────────
+    # ── BYPASS B: action=direct POST → worker_url ─────────────────────────────
     if "Direct DL" not in links:
-        worker_link = _direct_dl_bypass(url, html_text, resp, session)
-        if worker_link:
-            links["Direct DL"] = worker_link
+        key = _extract_key(html_text)
+        if key:
+            redirect = _do_direct_post(url, key, resp.cookies if resp else {}, session)
+            if redirect:
+                final = _follow_to_worker(redirect, url, session)
+                if final:
+                    links["Direct DL"] = final
+                else:
+                    # redirect itself might be the usable link
+                    links["Direct DL"] = redirect
 
-    # ── FastCloud/ZipDisk sub-page ──────────────────────────────────────────
+    # ── FastCloud / ZipDisk sub-page ──────────────────────────────────────────
     if fastcloud_url:
         try:
-            fc_r = session.get(fastcloud_url, headers={"User-Agent": UA, "Referer": url}, timeout=10)
-            if fc_r.status_code == 200:
-                fc_soup = BeautifulSoup(fc_r.text, "html.parser")
+            fc = session.get(fastcloud_url, headers={"User-Agent": UA, "Referer": url}, timeout=12)
+            if fc.status_code == 200:
+                fc_soup = BeautifulSoup(fc.text, "html.parser")
                 greens, reds, neutrals = [], [], []
                 for fa in fc_soup.find_all("a", href=True):
-                    fh   = fa["href"]
-                    ft   = fa.get_text(strip=True).lower()
-                    if not fh or fh.startswith("#") or "javascript" in fh:
-                        continue
-                    if any(x in ft for x in ["login", "register", "home"]):
-                        continue
+                    fh = fa["href"]
+                    ft = fa.get_text(strip=True).lower()
+                    if not fh or fh.startswith("#") or "javascript" in fh: continue
+                    if any(x in ft for x in ["login","register","home"]): continue
                     full  = urljoin(fastcloud_url, fh)
-                    css   = " ".join(fa.get("class", [])).lower()
-                    style = fa.get("style", "").lower()
-                    if "index" in ft or "success" in css or "green" in style:
-                        greens.append(full)
-                    elif "quick" in ft or "danger" in css or "red" in style:
-                        reds.append(full)
-                    else:
-                        neutrals.append(full)
-                if greens:
-                    links["Index Link"] = greens[0]
-                elif neutrals:
-                    links["Index Link"] = neutrals[0]
-                if reds:
-                    links["Quick Link"] = reds[0]
-                elif len(neutrals) > 1:
-                    links["Quick Link"] = neutrals[1]
+                    css   = " ".join(fa.get("class",[])).lower()
+                    style = fa.get("style","").lower()
+                    if "index" in ft or "success" in css or "green" in style: greens.append(full)
+                    elif "quick" in ft or "danger" in css or "red" in style:  reds.append(full)
+                    else: neutrals.append(full)
+                if greens:               links["Index Link"] = greens[0]
+                elif neutrals:           links["Index Link"] = neutrals[0]
+                if reds:                 links["Quick Link"] = reds[0]
+                elif len(neutrals) > 1:  links["Quick Link"] = neutrals[1]
         except Exception:
             pass
 
     return {"file_name": file_name, "links": links}
 
 
-def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
-    if not scraped_data or not scraped_data.get("links"):
-        return ""
-    file_name = scraped_data.get("file_name", "Media File")
-    lnks      = scraped_data["links"]
-    lines = [
-        format_original_link(bypassed_url), "",
-        "📁 <b>File Information</b>",
-        format_file_name(file_name),
-        "",
-        format_mirror_header(len(lnks)),
-        "",
-    ]
-    # Direct DL always first
-    priority = ["Direct DL", "Instant DL", "Index Link", "Quick Link",
-                "Cloud Download", "Pixeldrain DL", "Gofile / Multiup",
-                "Telegram Generate", "Direct Server", "Download Mirror"]
-    for key in priority:
-        if key in lnks:
-            lines.append(format_download_link(key, lnks[key]))
-    for label, target_url in lnks.items():
-        if label not in priority:
-            lines.append(format_download_link(label, target_url))
+def format_scraper_output(data: dict, url: str) -> str:
+    if not data or not data.get("links"): return ""
+    lnks = data["links"]
+    lines = [fmt_orig(url), "", "📁 <b>File Information</b>",
+             fmt_fname(data.get("file_name","Media File")), "",
+             fmt_header(len(lnks)), ""]
+    priority = ["Direct DL","Instant DL","Index Link","Quick Link",
+                "Cloud Download","Pixeldrain DL","Gofile / Multiup",
+                "Telegram Generate","Direct Server","Download Mirror"]
+    for k in priority:
+        if k in lnks: lines.append(fmt_link(k, lnks[k]))
+    for k, v in lnks.items():
+        if k not in priority: lines.append(fmt_link(k, v))
     return "\n".join(lines)
 
 # ============================================
 # TOLLYFLIX CRAWLER
 # ============================================
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
-    bot = _make_scraper()
-    resolved = []
-    title    = "Media File"
+    proxies = get_proxies()
+    bot     = make_cloudscraper(proxies)
+    resolved, title = [], "Media File"
     try:
-        r = bot.get(tolly_url, timeout=12)
-        if r.status_code != 200:
-            return title, []
+        r = bot.get(tolly_url, timeout=15)
+        if r.status_code != 200: return title, []
         soup = BeautifulSoup(r.text, "html.parser")
         if soup.title:
             title = TITLE_CLEAN_MATCH.sub('', soup.title.get_text(strip=True)).strip(" -|")
 
         candidates = []
         for item in soup.find_all(string=re.compile(r"GDLink", re.I)):
-            parent = item.find_parent(["tr", "li", "div"])
-            if not parent:
-                continue
+            parent = item.find_parent(["tr","li","div"])
+            if not parent: continue
             anchors = parent.find_all("a", href=True)
-            if not anchors and item.parent.name == "a":
-                anchors = [item.parent]
+            if not anchors and item.parent.name == "a": anchors = [item.parent]
             for a in anchors:
                 href = a["href"].strip()
                 if "/links/" in href and href not in candidates:
@@ -444,30 +373,23 @@ def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
 
         for shortcut in candidates:
             try:
-                rt = bot.get(shortcut, timeout=8)
-                payload = rt.text + rt.url
-                for h in rt.history:
-                    payload += h.url
-
+                rt = bot.get(shortcut, timeout=10)
+                payload = rt.text + rt.url + "".join(h.url for h in rt.history)
                 found = False
                 for pat in [GDFLIX_STRATEGY_A, GDFLIX_RAW_MATCH]:
                     m = pat.search(payload)
                     if m:
-                        target = m.group(1).split("\\")[0]
-                        if target not in resolved:
-                            resolved.append(target)
-                        found = True
-                        break
+                        t = m.group(1).split("\\")[0]
+                        if t not in resolved: resolved.append(t)
+                        found = True; break
                 if not found:
                     m = GDFLIX_STRATEGY_B.search(payload)
                     if m:
-                        target = urllib.parse.unquote(m.group(1))
-                        if target not in resolved:
-                            resolved.append(target)
+                        t = urllib.parse.unquote(m.group(1))
+                        if t not in resolved: resolved.append(t)
                         continue
                     m = GDFLIX_STRATEGY_C.search(payload)
-                    if m and m.group(1) not in resolved:
-                        resolved.append(m.group(1))
+                    if m and m.group(1) not in resolved: resolved.append(m.group(1))
             except Exception:
                 pass
     except Exception:
@@ -477,228 +399,166 @@ def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
 # ============================================
 # AUTO-DELETE
 # ============================================
-async def auto_delete_messages(user_msg: Message, bot_msg: Message):
+async def auto_delete_messages(user_msg, bot_msg):
     await asyncio.sleep(DELETE_DELAY)
-    for msg in (user_msg, bot_msg):
-        try:
-            await msg.delete()
-        except Exception:
-            pass
+    for m in (user_msg, bot_msg):
+        try: await m.delete()
+        except: pass
 
 # ============================================
-# BOT INIT
+# BOT
 # ============================================
 app = Client("master_scraper_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
-def is_banned(_, __, m: Message):
-    return m.from_user and m.from_user.id in load_ids(BANNED_FILE)
+def is_banned(_, __, m): return m.from_user and m.from_user.id in load_ids(BANNED_FILE)
+def is_admin(_, __, m):  return m.from_user and m.from_user.id in ADMIN_IDS
 
-def is_admin(_, __, m: Message):
-    return m.from_user and m.from_user.id in ADMIN_IDS
-
-# ============================================
-# GENERAL HANDLERS
-# ============================================
 @app.on_message(filters.private & filters.create(is_banned))
-async def banned_user_fallback(client, message: Message):
-    await message.reply_text("🚫 You are banned from using this bot.")
+async def banned_handler(client, message): await message.reply_text("🚫 You are banned.")
 
 @app.on_message(filters.command("start") & filters.private)
 async def start_cmd(client, message: Message):
     save_id(USERS_FILE, message.from_user.id)
     await message.reply_text(
         f"👋 <b>Hello {message.from_user.first_name}!</b>\n\n"
-        "Welcome to the Master Scraper Bot.\n"
-        "Send me Tollyflix or GDFlix links and I'll bypass them to direct download links!\n\n"
-        "📢 <b>Stay Updated:</b>\n👉 @S95Hub\n👉 @Nachannel4"
+        "Send me Tollyflix or GDFlix links to bypass them!\n\n"
+        "📢 👉 @S95Hub | @Nachannel4"
     )
 
 @app.on_message(filters.command("help") & filters.private)
 async def help_cmd(client, message: Message):
     await message.reply_text(
-        "📖 <b>Bot Usage Guide</b>\n\n"
-        "1️⃣ <b>Direct Scrape</b>\n"
-        "• Drop a Tollyflix link or use <code>/scrape</code>.\n"
-        "• Returns raw extracted GDFlix links.\n\n"
-        "2️⃣ <b>Premium Multi-Bypass</b>\n"
-        "• Use <code>/tf</code> + Tollyflix link.\n"
-        "• Extracts GDFlix links <b>and</b> bypasses each to direct mirrors.\n\n"
-        "3️⃣ <b>Direct GDFlix Bypass</b>\n"
-        "• Drop any GDFlix link directly.\n"
-        "• Returns file name + all direct download links.\n\n"
-        "⏱️ <i>All messages auto-delete in 5 minutes.</i>"
+        "📖 <b>Usage Guide</b>\n\n"
+        "1️⃣ <b>Paste Tollyflix link</b> — extracts raw GDFlix links\n"
+        "2️⃣ <b>/tf + Tollyflix link</b> — extracts + bypasses to direct mirrors\n"
+        "3️⃣ <b>Paste GDFlix link</b> — bypasses directly\n\n"
+        "⏱️ <i>Messages auto-delete in 5 minutes.</i>"
     )
 
 @app.on_message(filters.command("ping") & filters.private)
 async def ping_cmd(client, message: Message):
     await message.reply_text("🏓 <b>Pong! Bot is online.</b>")
 
-# ============================================
-# ADMIN COMMANDS
-# ============================================
 @app.on_message(filters.command("restart") & filters.private & filters.create(is_admin))
 async def restart_cmd(client, message: Message):
-    await message.reply_text("🔄 <b>Restarting...</b>")
+    await message.reply_text("🔄 Restarting...")
     os.execl(sys.executable, sys.executable, *sys.argv)
 
 @app.on_message(filters.command("ban") & filters.private & filters.create(is_admin))
 async def ban_cmd(client, message: Message):
-    if len(message.command) < 2:
-        return await message.reply_text("❌ Usage: <code>/ban user_id</code>")
+    if len(message.command) < 2: return await message.reply_text("❌ /ban user_id")
     try:
-        uid = int(message.command[1])
-        save_id(BANNED_FILE, uid)
-        await message.reply_text(f"✅ User <code>{uid}</code> banned.")
-    except Exception:
-        await message.reply_text("❌ Invalid ID.")
+        uid = int(message.command[1]); save_id(BANNED_FILE, uid)
+        await message.reply_text(f"✅ Banned <code>{uid}</code>")
+    except: await message.reply_text("❌ Invalid ID")
 
 @app.on_message(filters.command("unban") & filters.private & filters.create(is_admin))
 async def unban_cmd(client, message: Message):
-    if len(message.command) < 2:
-        return await message.reply_text("❌ Usage: <code>/unban user_id</code>")
+    if len(message.command) < 2: return await message.reply_text("❌ /unban user_id")
     try:
-        uid = int(message.command[1])
-        remove_id(BANNED_FILE, uid)
-        await message.reply_text(f"✅ User <code>{uid}</code> unbanned.")
-    except Exception:
-        await message.reply_text("❌ Invalid ID.")
+        uid = int(message.command[1]); remove_id(BANNED_FILE, uid)
+        await message.reply_text(f"✅ Unbanned <code>{uid}</code>")
+    except: await message.reply_text("❌ Invalid ID")
 
 @app.on_message(filters.command("users") & filters.private & filters.create(is_admin))
 async def users_cmd(client, message: Message):
     users  = load_ids(USERS_FILE)
     banned = load_ids(BANNED_FILE)
-    if not users:
-        return await message.reply_text("📊 <b>Database is empty.</b>")
-    res = (
-        f"📊 <b>System Overview</b>\n"
-        f"👥 Total Users: <code>{len(users)}</code>\n"
-        f"🚫 Total Banned: <code>{len(banned)}</code>\n\n"
-        f"📋 <b>User List:</b>\n"
-    )
-    for idx, uid in enumerate(users, 1):
-        res += f"{idx}. <code>{uid}</code>{' [BANNED]' if uid in banned else ''}\n"
-    await message.reply_text(res)
+    if not users: return await message.reply_text("📊 Empty database.")
+    txt = f"📊 Users: <code>{len(users)}</code> | Banned: <code>{len(banned)}</code>\n\n"
+    for i, uid in enumerate(users, 1):
+        txt += f"{i}. <code>{uid}</code>{' [BANNED]' if uid in banned else ''}\n"
+    await message.reply_text(txt)
 
 @app.on_message(filters.command("broadcast") & filters.private & filters.create(is_admin))
 async def broadcast_cmd(client: Client, message: Message):
-    if not message.reply_to_message:
-        return await message.reply_text("❌ Reply to a message to broadcast it.")
-    all_users = load_ids(USERS_FILE)
-    status    = await message.reply_text(f"📢 <b>Broadcasting to {len(all_users)} users...</b>")
-    ok = fail  = 0
-    for uid in all_users:
-        try:
-            await message.reply_to_message.copy(chat_id=uid)
-            ok += 1
-            await asyncio.sleep(0.2)
-        except Exception:
-            fail += 1
-    await status.edit_text(
-        f"📢 <b>Broadcast Complete!</b>\n\n"
-        f"✅ Delivered: <code>{ok}</code>\n"
-        f"❌ Failed: <code>{fail}</code>"
-    )
+    if not message.reply_to_message: return await message.reply_text("❌ Reply to a message.")
+    users  = load_ids(USERS_FILE)
+    status = await message.reply_text(f"📢 Broadcasting to {len(users)} users...")
+    ok = fail = 0
+    for uid in users:
+        try: await message.reply_to_message.copy(uid); ok += 1; await asyncio.sleep(0.2)
+        except: fail += 1
+    await status.edit_text(f"📢 Done! ✅ {ok} | ❌ {fail}")
 
 # ============================================
-# MASTER PROCESSING HANDLER
+# MAIN HANDLER
 # ============================================
-@app.on_message((filters.command(["scrape", "tf"]) | filters.text) & filters.private)
-async def master_processing_node(client: Client, message: Message):
+@app.on_message((filters.command(["scrape","tf"]) | filters.text) & filters.private)
+async def main_handler(client: Client, message: Message):
     user      = message.from_user
     save_id(USERS_FILE, user.id)
-
-    is_tf_cmd = bool(message.command and message.command[0] == "tf")
+    is_tf     = bool(message.command and message.command[0] == "tf")
     payload   = message.text.split(None, 1)[1] if message.command else message.text
+    urls      = re.findall(r'https?://[^\s]+', payload)[:20]
 
-    urls = re.findall(r'(https?://[^\s]+)', payload)[:20]
     if not urls:
-        if message.command:
-            await message.reply_text("❌ Please provide a valid link.")
+        if message.command: await message.reply_text("❌ Provide a valid link.")
         return
 
-    log_text = (
-        f"📝 <b>Request</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-        f"👤 {user.first_name} | 🆔 <code>{user.id}</code>\n"
-        f"🌐 @{user.username or 'None'}\n"
-        f"⚙️ Mode: {'/tf' if is_tf_cmd else 'Direct'}\n"
-        f"💬 <code>{html.escape(payload[:400])}</code>"
-    )
     try:
-        await client.send_message(LOG_GROUP_ID, log_text, disable_web_page_preview=True)
+        await client.send_message(
+            LOG_GROUP_ID,
+            f"📝 <b>Request</b>\n👤 {user.first_name} | <code>{user.id}</code>\n"
+            f"@{user.username or 'None'} | {'TF' if is_tf else 'Direct'}\n"
+            f"<code>{html.escape(payload[:300])}</code>",
+            disable_web_page_preview=True
+        )
     except Exception:
         pass
 
-    status_msg = await message.reply_text("🔍 <b>Processing, please wait...</b>")
-    results    = []
+    status = await message.reply_text("🔍 <b>Processing...</b>")
+    results = []
 
-    for url_node in urls:
-        url_lower   = url_node.lower()
-        result_text = None
+    for url in urls:
+        ul = url.lower()
+        result = None
 
-        # ── Tollyflix ──────────────────────────────────────────────────────
-        if any(d in url_lower for d in ["tollyflix.", "tollyflix.one", "tollyflix.com", "tollyflix.pro"]):
-            movie_title, inner_urls = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
-
-            if not inner_urls:
-                result_text = f"❌ <b>No GDLinks found in:</b>\n<code>{clean_url(url_node)}</code>"
-            elif is_tf_cmd:
-                sub_results = []
-                for inner_url in inner_urls:
-                    data       = await asyncio.to_thread(scrape_gdflix, inner_url)
-                    bypass_res = format_scraper_output(data, inner_url)
-                    if bypass_res:
-                        sub_results.append(bypass_res)
-                    else:
-                        sub_results.append(
-                            f"🔗 <code>{clean_url(inner_url)}</code>\n❌ <i>Could not extract mirrors.</i>"
-                        )
-                result_text = "\n\n━━━━━━━━━━━━━━━━━━━━\n\n".join(sub_results) if sub_results else None
+        if any(d in ul for d in ["tollyflix.", "tollyflix.one", "tollyflix.com", "tollyflix.pro"]):
+            title, inner = await asyncio.to_thread(extract_gdflix_from_tollyflix, url)
+            if not inner:
+                result = f"❌ No GDLinks found in:\n<code>{clean_url(url)}</code>"
+            elif is_tf:
+                parts = []
+                for iu in inner:
+                    data = await asyncio.to_thread(scrape_gdflix, iu)
+                    out  = format_scraper_output(data, iu)
+                    parts.append(out if out else f"🔗 <code>{clean_url(iu)}</code>\n❌ Could not bypass.")
+                result = "\n\n━━━━━━━━━━━━━━━━━━━━\n\n".join(parts) if parts else None
             else:
-                lines = [f"🎬 <b>{html.escape(movie_title)}</b>", "", "📂 <b>Extracted GDFlix Links:</b>"]
-                for i_url in inner_urls:
-                    lines.append(f"🔹 <code>{clean_url(i_url)}</code>")
-                result_text = "\n".join(lines)
+                lines = [f"🎬 <b>{html.escape(title)}</b>", "", "📂 <b>GDFlix Links:</b>"]
+                for iu in inner: lines.append(f"🔹 <code>{clean_url(iu)}</code>")
+                result = "\n".join(lines)
 
-        # ── GDFlix direct bypass ───────────────────────────────────────────
-        elif "gdflix" in url_lower:
-            data        = await asyncio.to_thread(scrape_gdflix, url_node)
-            result_text = format_scraper_output(data, url_node)
-            if not result_text:
-                result_text = (
-                    f"{format_original_link(url_node)}\n\n"
-                    f"❌ <i>Could not bypass this GDFlix link.\n"
-                    f"It may have expired or requires a proxy (set SCRAPER_PROXY env var).</i>"
+        elif "gdflix" in ul:
+            data   = await asyncio.to_thread(scrape_gdflix, url)
+            result = format_scraper_output(data, url)
+            if not result:
+                result = (
+                    f"{fmt_orig(url)}\n\n"
+                    f"❌ <i>Bypass failed. The link may be expired, or the server IP\n"
+                    f"is blocked by GDFlix. Ensure SCRAPER_PROXY is set correctly.</i>"
                 )
 
-        # ── Unsupported ────────────────────────────────────────────────────
         else:
-            result_text = (
-                f"{format_original_link(url_node)}\n\n"
-                f"⚠️ <i>Unsupported domain. Only Tollyflix and GDFlix links are processed.</i>"
-            )
+            result = f"{fmt_orig(url)}\n\n⚠️ <i>Unsupported domain.</i>"
 
-        if result_text:
-            results.append(result_text)
+        if result:
+            results.append(result)
 
-    try:
-        await status_msg.delete()
-    except Exception:
-        pass
+    try: await status.delete()
+    except: pass
 
     if not results:
-        await message.reply_text("❌ <b>No results could be extracted.</b>")
+        await message.reply_text("❌ No results extracted.")
         return
 
-    for final_output in results:
-        final_output += "\n\n⏱️ <i>This message will auto-delete in 5 minutes.</i>"
-        chunks = [final_output[i:i + 4096] for i in range(0, len(final_output), 4096)]
-        for chunk in chunks:
-            out_msg = await message.reply_text(chunk, disable_web_page_preview=True)
-            asyncio.create_task(auto_delete_messages(message, out_msg))
+    for out in results:
+        out += "\n\n⏱️ <i>Auto-deletes in 5 minutes.</i>"
+        for chunk in [out[i:i+4096] for i in range(0, len(out), 4096)]:
+            msg = await message.reply_text(chunk, disable_web_page_preview=True)
+            asyncio.create_task(auto_delete_messages(message, msg))
 
-# ============================================
-# SYSTEM INVOCATION
-# ============================================
 if __name__ == "__main__":
-    print("Core Bot Engine Initialized Successfully...")
+    print("Bot started.")
     app.run()
