@@ -228,11 +228,24 @@ def format_scraper_output(scraped_data: dict, source_url: str) -> str:
 # 4. UNIFIED HIGH-PRIORITY MULTI-MODE HANDLER
 # ----------------------------------------------------
 @Client.on_message(
-    (filters.command(["scrape", "scrap", "gd", "gdflix", "gdhelp"]) | filters.text) & 
+    (filters.command(["start", "scrape", "scrap", "gd", "gdflix", "gdhelp"]) | filters.text) & 
     (filters.private | filters.group),
     group=-1
 )
 async def unified_master_handler(client: Client, message: Message):
+    # Handle /start command directly
+    if message.command and "start" in message.command:
+        start_text = (
+            "👋 <b>Welcome to TollyFlix & GDFlix Bypass Bot!</b>\n\n"
+            "I am fully active and running on Railway. You can send me links directly "
+            "or use commands to bypass setups.\n\n"
+            "💡 <b>How to use:</b>\n"
+            "• Simply paste your TollyFlix or GDFlix links here in private chat.\n"
+            "• Or use <code>/gd [link]</code> inside your groups."
+        )
+        await message.reply_text(start_text, parse_mode=ParseMode.HTML)
+        return
+
     # Short circuit for help commands
     if message.command and "gdhelp" in message.command:
         help_text = (
