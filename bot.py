@@ -36,7 +36,6 @@ GDFLIX_STRATEGY_C = re.compile(r"(https?://(?:xpshort.com|api.minifyurls.com)[^\
 GDFLIX_RAW_MATCH = re.compile(r"(https?://gdflix\.dev/file/[^\s\"'>\#]+)")
 NAME_FIELD_MATCH = re.compile(r'(?i)\bName\s*:\s*')
 TITLE_CLEAN_MATCH = re.compile(r'(?i)\b(gdflix|download|watch online)\b.*')
-MEDIA_EXT_MATCH = re.compile(r'(https?://[^\s<"\' ]+\.(?:mkv|mp4|avi|zip|rar|7z))')
 
 # ============================================
 # PERSISTENT STORAGE HELPERS
@@ -92,34 +91,6 @@ def format_download_link(label: str, url: str) -> str:
 # ============================================
 # CRAWLER ENGINES (THREAD SAFE)
 # ============================================
-def scrape_gofile(gofile_url: str) -> str:
-    api_url = f"https://gofileby.vercel.app/api/gofile?url={gofile_url.strip()}"
-    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*"}
-    try:
-        response = requests.get(api_url, headers=headers, timeout=10, impersonate="chrome120")
-        if response.status_code != 200:
-            return "❌ Error: Gateway request rejected."
-        data = response.json()
-        if isinstance(data, dict) and "files" in data: file_list = data["files"]
-        elif isinstance(data, list): file_list = data
-        elif isinstance(data, dict) and "data" in data and "files" in data["data"]: file_list = data["data"]["files"]
-        else: file_list = [data] if isinstance(data, dict) and ("link" in data or "directLink" in data) else []
-
-        if not file_list: return "❌ Error: No downloadable files found."
-        lines = [format_original_link(gofile_url), "", "📁 <b>GoFile Mirrors</b>", ""]
-        for idx, item in enumerate(file_list, 1):
-            if not isinstance(item, dict): continue
-            name = item.get("name") or item.get("fileName") or f"File_{idx}"
-            link = item.get("link") or item.get("directLink") or item.get("downloadLink")
-            size = item.get("size") or item.get("fileSize") or ""
-            if link:
-                size_info = f" ({size})" if size else ""
-                lines.append(f"📎 <b>File {idx}:</b> <code>{html.escape(str(name))}</code>{size_info}")
-                lines.append(f"   ⬇️ <a href=\"{clean_url(link)}\">Link</a>\n")
-        return "\n".join(lines)
-    except Exception as e:
-        return f"❌ GoFile Error: {str(e)}"
-
 def extract_gdflix_from_tollyflix(tolly_url: str) -> tuple:
     bot = cloudscraper.create_scraper(browser={"browser": "chrome", "platform": "android", "desktop": False})
     resolved_endpoints = []
@@ -235,76 +206,6 @@ def scrape_gdflix(url: str) -> dict:
             return {"file_name": file_name, "links": links}
         except: return None
 
-def extract_hub_links(html_content: str, base_url: str) -> dict:
-    soup = BeautifulSoup(html_content, "html.parser")
-    server_links, seen_urls = {}, set()
-    for anchor in soup.find_all("a", href=True):
-        href = anchor.get("href", "").strip()
-        text = anchor.get_text(strip=True).upper()
-        if not href or href.startswith("#") or "javascript" in href.lower(): continue
-        if any(x in text for x in ["LOGIN", "ACCOUNT", "SIGN", "TUTORIAL", "HOME", "ADMIN"]): continue
-        is_dl = False
-        lbl = anchor.get_text(strip=True) or "Download Link"
-        if any(x in text for x in ["DOWNLOAD", "GET", "LINK", "FILE", "MIRROR", "SERVER", "FSL", "ZIPDISK", "PIXEL"]): is_dl = True
-        if any(x in href.lower() for x in ["download", "file", "get", "mirror", "fsl", "zipdisk", "pixel"]): is_dl = True
-        if is_dl:
-            full_url = urljoin(base_url, href)
-            if full_url not in seen_urls:
-                seen_urls.add(full_url)
-                lbl = re.sub(r'[\-_:]', '', lbl).strip()
-                if not lbl or len(lbl) < 2:
-                    if "fsl" in href.lower(): lbl = "FSL Server"
-                    elif "zipdisk" in href.lower(): lbl = "ZipDisk Server"
-                    elif "pixel" in href.lower(): lbl = "PixelServer"
-                    else: lbl = "Download Link"
-                lbl = re.sub(r'(?i)^Download\s+|\s+Download$', '', lbl)
-                server_links[lbl] = full_url
-    return server_links
-
-def scrape_hubcloud(url: str) -> str:
-    raw_proxy = os.getenv("SCRAPER_PROXY", "").strip()
-    proxies = {"http": raw_proxy, "https": raw_proxy} if raw_proxy else None
-    headers = {"User-Agent": "Mozilla/5.0"}
-    cleaned_links = {}
-    try:
-        response = requests.get(url, proxies=proxies, headers=headers, timeout=15, impersonate="chrome120")
-        if response.status_code != 200: return ""
-        soup = BeautifulSoup(response.text, "html.parser")
-        file_name = re.sub(r'\s*[|•-].*$', '', soup.find("title").get_text(strip=True)) if soup.find("title") else "Media File"
-        all_links = extract_hub_links(response.text, url)
-        
-        gen_url = None
-        for anchor in soup.find_all("a", href=True):
-            if "Generate" in anchor.get_text(strip=True):
-                gen_url = anchor["href"]
-                break
-        if gen_url:
-            time.sleep(3)
-            try:
-                gen_res = requests.get(gen_url, proxies=proxies, headers={"Referer": url, "User-Agent": headers["User-Agent"]}, timeout=15, impersonate="chrome120")
-                if gen_res.status_code == 200: all_links.update(extract_hub_links(gen_res.text, gen_url))
-            except: pass
-
-        seen = set()
-        for label, link in all_links.items():
-            if link not in seen and link.startswith(("http://", "https://")):
-                seen.add(link)
-                clean_lbl = re.sub(r'[\-_:]', '', label).strip()
-                if "fsl" in link.lower(): clean_lbl = "FSL Server"
-                elif "zipdisk" in link.lower(): clean_lbl = "ZipDisk Server"
-                elif "pixel" in link.lower(): clean_lbl = "PixelServer"
-                cleaned_links[clean_lbl] = link
-
-        if not cleaned_links:
-            match_file = MEDIA_EXT_MATCH.search(response.text)
-            if match_file: cleaned_links["Direct File"] = match_file.group(1)
-        if not cleaned_links: return ""
-
-        lines = [format_original_link(url), "", format_file_name(file_name), "", format_mirror_header(len(cleaned_links)), ""]
-        for lbl, lnk in sorted(cleaned_links.items()): lines.append(format_download_link(lbl, lnk))
-        return "\n".join(lines)
-    except: return ""
-
 def format_scraper_output(scraped_data: dict, bypassed_url: str) -> str:
     if not scraped_data or not scraped_data.get("links"): return ""
     lines = [format_original_link(bypassed_url), "", "📁 <b>File Information</b>", format_file_name(scraped_data.get("file_name", "Media File")), "", format_mirror_header(len(scraped_data.get("links", {}))), ""]
@@ -349,7 +250,7 @@ async def start_cmd(client, message: Message):
     save_id(USERS_FILE, message.from_user.id)
     welcome_text = (
         f"👋 <b>Hello {message.from_user.first_name}!</b>\n\n"
-        "Welcome to the Master Scraper Bot. Send me your Tollyflix, HubCloud, or GDFlix links, and I will clean/bypass them right up!\n\n"
+        "Welcome to the Master Scraper Bot. Send me your Tollyflix or GDFlix links, and I will clear/bypass them right up!\n\n"
         "📢 <b>Stay Updated:</b>\n"
         "Please join our updates channels to keep using the bot:\n"
         "👉 @S95Hub\n"
@@ -368,7 +269,7 @@ async def help_cmd(client, message: Message):
         "• <b>i/p:</b> Use <code>/tf</code> followed by any Tollyflix link.\n"
         "• <b>o/p:</b> Extracts the GDFlix links <b>and</b> automatically unlocks all available download mirrors as clean hyperlinks.\n\n"
         "3️⃣ <b>Instant Cloud Bypass</b>\n"
-        "• <b>i/p:</b> Drop a direct <b>GDFlix</b>, <b>HubCloud</b>, or <b>GoFile</b> link.\n"
+        "• <b>i/p:</b> Drop a direct <b>GDFlix</b> link.\n"
         "• <b>o/p:</b> Instantly bypasses the landing page to deliver the final file name and clickable mirror links.\n\n"
         "--- \n"
         "⏱️ <i>Note: All processed links auto-delete in 5 minutes for privacy and server safety.</i>"
@@ -466,12 +367,14 @@ async def master_processing_node(client: Client, message: Message):
         url_lower = url_node.lower()
         result_text = None
 
+        # 1. TOLLYFLIX DOMAINS
         if any(d in url_lower for d in ["tollyflix.", "tollyflix.one", "tollyflix.com"]):
             movie_title, inner_urls = await asyncio.to_thread(extract_gdflix_from_tollyflix, url_node)
             
             if not inner_urls:
                 result_text = f"❌ <b>Failed to parse any GDLinks from:</b> <code>{clean_url(url_node)}</code>"
             elif is_tf_cmd:
+                # Premium Mode (/tf): Scrapes Tollyflix link, extracts GDFlix, then automatically bypasses GDFlix mirrors
                 sub_results = []
                 for inner_url in inner_urls:
                     if "gdflix.dev" in inner_url.lower():
@@ -482,23 +385,20 @@ async def master_processing_node(client: Client, message: Message):
                         sub_results.append(f"🔗 <b>Original:</b> <code>{clean_url(inner_url)}</code>\n\n🔹 <code>{clean_url(inner_url)}</code>")
                 result_text = "\n\n====================\n\n".join(sub_results) if sub_results else None
             else:
+                # Direct Tollyflix Paste: Only outputs raw extracted GDFlix links
                 lines = [f"🎬 <b>{html.escape(movie_title)}</b>", "", "📂 <b>Extracted Raw GDLinks:</b>"]
                 for i_url in inner_urls: 
                     lines.append(f"🔹 <code>{clean_url(i_url)}</code>")
                 result_text = "\n".join(lines)
 
+        # 2. GDFLIX DIRECT LINK BYPASS
         elif "gdflix" in url_lower:
             data = await asyncio.to_thread(scrape_gdflix, url_node)
             result_text = format_scraper_output(data, url_node)
 
-        elif "hubcloud" in url_lower:
-            result_text = await asyncio.to_thread(scrape_hubcloud, url_node)
-
-        elif "gofile.io" in url_lower:
-            result_text = await asyncio.to_thread(scrape_gofile, url_node)
-
+        # 3. UNSUPPORTED SITES FILTER
         else:
-            result_text = f"{format_original_link(url_node)}\n\n⚠️ <i>Unsupported domain node framework.</i>"
+            result_text = f"{format_original_link(url_node)}\n\n⚠️ <i>Unsupported domain node framework. Only Tollyflix and GDFlix are processed.</i>"
 
         if result_text:
             results.append(result_text)
