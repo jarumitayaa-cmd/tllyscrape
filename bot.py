@@ -2,13 +2,13 @@ import os
 import re
 import asyncio
 import html
-import cloudscraper
 from curl_cffi import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import Message
+import cloudscraper
 
 def clean_url(url: str) -> str:
     """
@@ -200,7 +200,7 @@ def scrape_gdflix(url: str) -> dict:
 
 
 # ----------------------------------------------------
-# 3. SHARED HTML PRESENTATION BUILDER (GDFLIX)
+# 3. SHARED HTML PRESENTATION BUILDER
 # ----------------------------------------------------
 def format_scraper_output(scraped_data: dict, source_url: str) -> str:
     if not scraped_data or not scraped_data.get("links"): return ""
@@ -229,7 +229,8 @@ def format_scraper_output(scraped_data: dict, source_url: str) -> str:
 # ----------------------------------------------------
 @Client.on_message(
     (filters.command(["scrape", "scrap", "gd", "gdflix", "gdhelp"]) | filters.text) & 
-    (filters.private | filters.group)
+    (filters.private | filters.group),
+    group=-1
 )
 async def unified_master_handler(client: Client, message: Message):
     # Short circuit for help commands
@@ -339,7 +340,7 @@ if __name__ == "__main__":
 
     app = Client(
         "tolly_gd_scraper_bot",
-        api_id=int(API_ID),  # String to Integer type cast
+        api_id=int(API_ID),  # String to Integer conversion
         api_hash=API_HASH,
         bot_token=BOT_TOKEN
     )
