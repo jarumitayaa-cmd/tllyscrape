@@ -6,6 +6,7 @@ import cloudscraper
 from bs4 import BeautifulSoup
 from pyrogram import Client, filters
 from pyrogram.types import Message
+from pyrogram.errors import FloodWait
 
 # --- Environment Variables & Configuration ---
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -114,7 +115,7 @@ async def auto_delete_messages(user_msg: Message, bot_msg: Message):
     try:
         await user_msg.delete()
     except Exception:
-        pass  # User might have deleted it manually already
+        pass
         
     try:
         await bot_msg.delete()
@@ -142,6 +143,8 @@ async def start_cmd(client, message: Message):
     save_id(USERS_FILE, message.from_user.id)
     await message.reply_text(
         f"👋 **Hello {message.from_user.first_name}!**\n\n"
+        "Welcome! To use this bot, make sure to updates/join:\n"
+        "📢 @s95hub & @nachannel4\n\n"
         "Send me a supported link (e.g., Tollyflix), and I will extract the direct GDFlix links for you."
     )
 
@@ -149,7 +152,7 @@ async def start_cmd(client, message: Message):
 async def help_cmd(client, message: Message):
     await message.reply_text(
         "📖 **Help Menu**\n\n"
-        "Just send a valid movie/series link directly into the chat.\n\n"
+        "Give me a Tollyflix link, and I will scrape the GDFlix links for you.\n\n"
         "⚠️ **Note:** To keep the chat clean, generated link results will automatically delete after 5 minutes!\n\n"
         "**Commands:**\n"
         "/start - Start the bot\n"
@@ -211,10 +214,59 @@ async def users_cmd(client, message: Message):
         
     await message.reply_text(response_text)
 
+@app.on_message(filters.command("banned") & filters.private & filters.create(is_admin))
+async def banned_list_cmd(client, message: Message):
+    all_banned = load_ids(BANNED_FILE)
+    if not all_banned:
+        return await message.reply_text("🚫 **No users are currently banned.**")
+    
+    response_text = f"🚫 **Banned Users List ({len(all_banned)}):**\n━━━━━━━━━━━━━━━━━━━━\n"
+    for i, user_id in enumerate(all_banned, 1):
+        response_text += f"{i}. `{user_id}`\n"
+    await message.reply_text(response_text)
+
+@app.on_message(filters.command("broadcast") & filters.private & filters.create(is_admin))
+async def broadcast_cmd(client, message: Message):
+    if len(message.command) < 2 and not message.reply_to_message:
+        return await message.reply_text("❌ Usage: `/broadcast text` or reply to a message with `/broadcast`")
+    
+    broadcast_text = message.text.split(None, 1)[1] if len(message.command) >= 2 else message.reply_to_message.text
+    all_users = load_ids(USERS_FILE)
+    all_banned = load_ids(BANNED_FILE)
+    
+    # Filter out banned users from broadcast targets
+    targets = [uid for uid in all_users if uid not in all_banned]
+    
+    if not targets:
+        return await message.reply_text("❌ No active users to broadcast to.")
+        
+    status_msg = await message.reply_text(f"📢 **Sending broadcast to {len(targets)} users...**")
+    
+    success = 0
+    failed = 0
+    
+    for user_id in targets:
+        try:
+            await client.send_message(chat_id=user_id, text=broadcast_text)
+            success += 1
+            await asyncio.sleep(0.1) # Soft anti-flood wait
+        except FloodWait as e:
+            await asyncio.sleep(e.value)
+            await client.send_message(chat_id=user_id, text=broadcast_text)
+            success += 1
+        except Exception:
+            failed += 1
+            
+    await status_msg.edit_text(
+        f"📢 **Broadcast Complete!**\n\n"
+        f"✅ **Success:** `{success}`\n"
+        f"❌ **Failed/Blocked:** `{failed}`"
+    )
+
 
 # --- URL Scraping & Global Log Handler ---
 
-@app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users"]))
+@app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "ping", "restart", "ban", "unban", "users", "banned", "broadcast"]))
 async def URL_handler(client, message: Message):
     user = message.from_user
     save_id(USERS_FILE, user.id)
